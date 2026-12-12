@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.justinstar_py.focus"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.3.5-beta"
+        versionCode = 16
+        versionName = "0.3.6-beta"
     }
 
     testOptions { unitTests.isIncludeAndroidResources = true }

@@ -66,9 +66,23 @@ class SensitiveBlockingTest {
         assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.vending", false))
     }
 
-    @Test fun guardOnlyDoesNotBlockSettings() {
+    @Test fun guardStrictPlanBlocksSettings() {
         val s = state("22:45")
         assertEquals(PlanState.GUARD, s.planStates["sleep"])
+        assertTrue(s.sensitiveProtectionActive)
+        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", false))
+    }
+
+    @Test fun scheduledStrictPlanBlocksSettings() {
+        val s = state("12:00")
+        assertEquals(PlanState.SCHEDULED, s.planStates["sleep"])
+        assertTrue(s.sensitiveProtectionActive)
+        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", false))
+        assertEquals(FocusDisplay.NORMAL, s.display("com.example.reader", false))
+    }
+
+    @Test fun masterOffWithStrictPlanDoesNotBlockSettings() {
+        val s = state("23:30", settings = ProtectionSettings(false))
         assertFalse(s.sensitiveProtectionActive)
         assertEquals(FocusDisplay.NORMAL, s.display("com.android.settings", false))
     }

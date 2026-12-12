@@ -48,7 +48,9 @@ data class ProtectionSnapshot(
     val timerRemainingMillis: Long,
     val lockHoursActive: Boolean,
     val nextBoundary: Instant?,
-    val clockSuspect: Boolean
+    val clockSuspect: Boolean,
+    /** User decision 2026-12-12: any enabled strict plan, even only SCHEDULED or in GUARD. */
+    val strictEnabled: Boolean = false
 ) {
     val nextStarts by lazy { occurrences.asSequence().filter { it.start > now }
         .distinctBy { it.plan.id }.associateBy { it.plan.id } }
@@ -60,9 +62,10 @@ data class ProtectionSnapshot(
     val phoneLockActive = timerActive || activePlans.any { it.type == PlanType.PHONE_LOCK }
     val strictPhoneLockActive = timerActive || activePlans.any { it.type == PlanType.PHONE_LOCK && it.strict }
     val strictFocusActive = timerActive || activePlans.any { it.strict }
-    /** Brief §10: a strict plan is active, the one-shot timer runs, or global lock hours
-        are on. Lock hours already follow the master switch (see PlanEngine.evaluate). */
-    val sensitiveProtectionActive = strictFocusActive || lockHoursActive
+    /** User decision 2026-12-12: sensitive protection is on whenever a strict plan is
+        enabled (even only SCHEDULED or in GUARD), the one-shot timer runs, or global
+        lock hours are on. Lock hours already follow the master switch (see PlanEngine.evaluate). */
+    val sensitiveProtectionActive = strictEnabled || timerActive || lockHoursActive
     val blockedPackages = activePlans.flatMap { it.packages }.toSet()
     fun canEditPlan(id: String) = !timerActive && when (planStates[id]) {
         PlanState.ACTIVE, PlanState.GUARD -> false
@@ -152,8 +155,9 @@ object PlanEngine {
             states[plan.id] = state
         }
         occurrences.sortBy { it.start }
+        val strictEnabled = settings.masterEnabled && plans.any { it.enabled && it.strict }
         return ProtectionSnapshot(now, settings, states, occurrences,
             plans.filter { states[it.id] == PlanState.ACTIVE }, timerRemainingMillis,
-            lockHours, boundary, clockSuspect)
+            lockHours, boundary, clockSuspect, strictEnabled)
     }
 }
