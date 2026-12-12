@@ -32,14 +32,28 @@ android {
         viewBinding = false
     }
 
+    // Fixed release keystore (env-based): set RELEASE_KEYSTORE_FILE (+ PASSWORD / ALIAS /
+    // KEY_PASSWORD) in CI to sign release builds with the same key every time, so updates
+    // install over the old build. Without them the release build stays unsigned and
+    // debug builds are unaffected.
+    val releaseKeystoreFile = System.getenv("RELEASE_KEYSTORE_FILE")
+    if (releaseKeystoreFile != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystoreFile)
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            if (releaseKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            isMinifyEnabled = false
         }
         debug {
             isDebuggable = true
