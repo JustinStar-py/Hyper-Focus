@@ -290,7 +290,7 @@ class LooseningOracleTest {
                 muteMessages = if (rng.nextBoolean()) true else base.muteMessages,
                 allowRepeatedCalls = if (rng.nextBoolean()) false else base.allowRepeatedCalls
             )
-            val applied = Loosening.applySettingsOp(current, base, target) ?: continue
+            val applied = Loosening.applySettingsOp(current, base, target) ?: return@repeat
             // If current tightened lockHours (differing from base), applySettingsOp MUST preserve current's lockHours.
             if (current.lockHoursStart != base.lockHoursStart) {
                 assertEquals(current.lockHoursStart, applied.lockHoursStart)
