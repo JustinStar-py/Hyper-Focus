@@ -258,7 +258,7 @@ fun MainActivity.savePreview(plan: Plan, original: Plan?, onSaved: () -> Unit = 
 fun MainActivity.editorPage(s: ProtectionSnapshot, draft: EditorDraft) {
     val original = draft.original
     val pending = original?.let { s.pendingFor(it.id) }
-    val strictEnabled = s.plans.any { it.enabled && it.strict }
+    val strictEnabled = s.strictEnabled
     val lockReason = s.changeLockReason()
     val restoreFocus = draft.focusTag
     draft.focusTag = null
@@ -429,7 +429,7 @@ fun MainActivity.editorPage(s: ProtectionSnapshot, draft: EditorDraft) {
                     alert(PENDING_PLAN_MESSAGE)
                     return@action2
                 }
-                val strictNow = fresh.plans.any { it.enabled && it.strict }
+                val strictNow = fresh.strictEnabled
                 confirmDanger(
                     title = "حذف طرح",
                     message = "طرح «${original.name}» حذف شود؟",
@@ -569,4 +569,14 @@ private fun MainActivity.pickChip(
     setPadding(dp(6), dp(6), dp(6), dp(6))
     stylePick(this, title, selected, description)
     setOnClickListener { onClick() }
+}
+
+// ───────────────────────── legacy bridge (0.3.6 HomeScreen) ─────────────────────────
+
+/**
+ * LEGACY bridge for the 0.3.6 HomeScreen, which calls editor(p)/editor(null).
+ * Routes to the new full-screen editor. Removed when Opus UI part 3 replaces Home.
+ */
+fun MainActivity.editor(original: Plan?) {
+    openEditor(original)
 }

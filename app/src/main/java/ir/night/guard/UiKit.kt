@@ -283,3 +283,14 @@ fun MainActivity.confirmDanger(
     dangerDialog = dlg
     dlg.show()
 }
+
+// ───────────────────────── legacy bridges (0.3.6 screens) ─────────────────────────
+
+/**
+ * LEGACY bridge for the 0.3.6 Home/Settings screens, which call toggle().
+ * Thin wrapper over the 7-param switchRow (no subtitle, no lock reason).
+ * The Opus UI parts 3–5 replace those screens — this bridge goes away with them.
+ * Do NOT use in new code; use switchRow() directly.
+ */
+fun MainActivity.toggle(title: String, on: Boolean, enabled: Boolean, click: () -> Unit): LinearLayout =
+    switchRow(title, null, on, enabled, null, click = click)
