@@ -1,29 +1,33 @@
-# هایپر فوکوس ۰٫۳٫۷ بتا
+# Hyper Focus
 
-برای قفل گوشی یا محدود کردن برنامه‌های انتخابی، در «طرح‌ها» یک طرح بساز. هر طرح روزهای شروع، ساعت‌ها، گارد، بی‌صداکردن پیام‌ها و میزان سخت‌گیری خودش را دارد. زمان‌ها به وقت تهران هستند. اگر شنبه را برای ۲۳ تا ۰۵ انتخاب کنی، طرح تا ۰۵ یکشنبه ادامه دارد.
+![Build](https://github.com/JustinStar-py/Hyper-Focus/actions/workflows/night-guard-build.yml/badge.svg)
 
-## راه‌اندازی
+**Hyper Focus** is an Android self-control app: lock your phone or selected apps on a schedule, with strict mode, guard windows and a 6-hour loosening delay. No Device Owner, no root — it works through Android's accessibility service, notification policy and exact alarms.
 
-۱. در «تنظیمات» اتصال دسترسی‌پذیری، مجوز زمان‌بندی دقیق، اعلان‌ها و وضعیت باتری را بررسی کن. سرویس برای تشخیص برنامه‌های باز (از جمله پنجرهٔ شناور و تقسیم صفحه) فقط نام پکیج پنجره‌های فعال را می‌خواند و هیچ متن یا محتوایی از صفحه خوانده یا ذخیره نمی‌شود.
+[Download the latest release](https://github.com/JustinStar-py/Hyper-Focus/releases/latest)
 
-۲. پس از بررسی پیش‌نمایش، «محافظت کلی» را روشن کن. طرح‌های سخت‌گیر دست‌کم ۳۰ دقیقه گارد دارند. سخت‌تر کردن قوانین همان لحظه اعمال می‌شود؛ هر تغییری که پوشش سخت‌گیرانه را کم کند (بر اساس مقایسهٔ دقیق بازه‌های هفتگی در اجتماع همهٔ طرح‌های سخت‌گیر) یک درخواست ثبت می‌کند که پس از ۶ ساعت و در اولین فرصت خارج از گارد، اجرا و ساعت‌های قفل اعمال می‌شود و تا آن زمان قابل لغو است.
+## How it works
 
-۳. در قفل گوشی معمولی صفحهٔ تمرکز نمایش داده می‌شود. در قفل گوشی سخت‌گیرانه، نمایشگر هنگام رفتن به برنامه‌های غیرضروری دوباره قفل می‌شود. طرح قفل برنامه‌ها فقط روی برنامه‌های انتخابی اثر می‌گذارد. هنگام فعال بودن محافظت حساس (طرح سخت‌گیر روشن، تایمر فعال، ساعت‌های قفل یا گارد ۳۰ دقیقه‌ای پیش از آن، یا ساعت مشکوک)، تنظیمات سیستم، پلی‌استور، نصب‌کننده‌ها و پنجرهٔ مجوزها به‌صورت بهترین تلاش مسدود می‌شوند (اول بازگشت به خانه و سپس قفل).
+Create a plan under **Plans**. Each plan has its own days, hours, guard window, message muting and strictness. Times use Asia/Tehran. A Saturday 23:00–05:00 plan keeps running until 05:00 on Sunday.
 
-۴. «تایمر» قفل سخت‌گیرانهٔ یک‌باره برای ۱ تا ۱۲۰ دقیقه است. مستقل از محافظت کلی شروع می‌شود و در برنامه دکمهٔ لغو ندارد. پایان تایمر طرح‌های فعال را متوقف نمی‌کند. پیامک ضروری بدون نیاز به مجوز `SEND_SMS` از طریق برنامهٔ پیامک پیش‌فرض ارسال می‌شود.
+### Setup
 
-۵. رد تماس (با گزینهٔ اختیاری اجازه به تماس تکراری در کمتر از ۳ دقیقه) و بی‌صدا کردن اعلان پیام‌ها اختیاری‌اند. بررسی تماس‌های مخاطبان به اجازهٔ مخاطبین نیاز دارد. بی‌صدا کردن پیام‌ها به دسترسی «مزاحم نشوید» و اندروید ۱۵ یا بالاتر نیاز دارد و برای ساعت‌های قفل، تایمر و طرح‌هایی که سوییچ بی‌صداکردنشان روشن است اعمال می‌شود.
+1. In **Settings**, check the accessibility connection, exact-alarm permission, notifications and battery status. The service only reads the package names of active windows (including floating windows and split screen) to detect open apps — it never reads or stores any on-screen text or content.
+2. After reviewing the preview, turn on **Master protection**. Strict plans have a guard of at least 30 minutes. Tightening the rules applies immediately; any change that loosens strict coverage (compared exactly over the weekly intervals in the union of all strict plans) files a request that is applied after 6 hours, at the first moment outside guard, lock hours or execution — and can be cancelled until then.
+3. A normal phone lock shows the focus screen. A strict phone lock re-locks the display when you open a non-essential app. App-lock plans only affect the apps you select. While sensitive protection is active (a strict plan is on, a timer is running, lock hours or the 30-minute guard before them, or a suspect clock), system Settings, Play Store, installers and the permission window are blocked on a best-effort basis (HOME first, then lock).
+4. The **Timer** is a one-shot strict lock for 1–120 minutes. It starts independently of master protection and has no in-app cancel button. A timer ending does not stop active plans. An emergency SMS goes through the default SMS app without needing the `SEND_SMS` permission.
+5. Call rejection (with an optional allowance for a repeated call within 3 minutes) and muting message notifications are optional. Checking callers against contacts needs contacts permission. Muting messages needs Do-Not-Disturb access and Android 15+, and applies during lock hours, the timer and plans with muting on.
 
-## ذخیره‌سازی و عیب‌یابی
+## Storage & troubleshooting
 
-داده‌های طرح‌ها، تنظیمات و درخواست‌های در انتظار در فایل اتمی (`AtomicFile`) با کد بررسی صحت `CRC32` و نسخهٔ پشتیبان در فضای محافظت‌شدهٔ دستگاه (Direct Boot) نگهداری می‌شوند. ۵۰ رویداد اخیر عیب‌یابی در حافظهٔ حلقوی ذخیره می‌شوند و از بخش تنظیمات قابل کپی هستند.
+Plans, settings and pending requests are stored in an atomic file (`AtomicFile`) with a `CRC32` checksum and a backup in device-protected storage (Direct Boot). The last 50 diagnostic events are kept in a ring buffer and can be copied from Settings.
 
-## ساخت
+## Build
 
-ساخت با JDK 17، Android SDK 36 و Gradle 8.13 انجام می‌شود. خروجی GitHub Actions در بخش Artifacts با نام `night-guard-debug-apk` (و در صورت تنظیم کلید امضا `night-guard-release-apk`) و گزارش lint در دسترس است. شناسه برنامه `io.github.justinstar_py.focus` است.
+Built with JDK 17, Android SDK 36 and Gradle 8.13. GitHub Actions publishes the debug APK as the `night-guard-debug-apk` artifact (and `night-guard-release-apk` when the signing key is configured), plus a lint report. Application ID: `io.github.justinstar_py.focus`.
 
 ```sh
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-خروجی آزمایشی در `app/build/outputs/apk/debug/app-debug.apk` است. پیش از استفاده روزمره روی POCO C75، سناریوهای [تست دستگاه](docs/TEST_MATRIX.md) را اجرا کن.
+The test APK is at `app/build/outputs/apk/debug/app-debug.apk`. Before daily use on a POCO C75, run the [device test scenarios](docs/TEST_MATRIX.md).
