@@ -31,7 +31,11 @@ class PlanEngineTest {
     @Test fun guardCrossesMidnight() {
         val early = night.copy(startTime = LocalTime.of(0, 15), guardMinutes = 120)
         assertEquals(PlanState.GUARD, state("22:15", -1, early).planStates["sleep"])
-        assertTrue(state("00:14", p = early.copy(guardMinutes = 0)).canDisableMaster)
+        val beforeStart = state("00:14", p = early.copy(guardMinutes = 0))
+        // 0.3.7: master stays locked inside lock hours (23:00–05:00) even though
+        // this plan itself (guard 0) has not started yet.
+        assertTrue(beforeStart.lockHoursActive)
+        assertFalse(beforeStart.canDisableMaster)
         assertEquals(PlanState.ACTIVE, state("00:15", p = early.copy(guardMinutes = 0)).planStates["sleep"])
     }
 
