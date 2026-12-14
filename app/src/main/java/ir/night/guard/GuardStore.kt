@@ -1,3 +1,13 @@
+// Sonnet 5.5 — Hyper Focus 0.3.7 batch 2 (coordinator + store + quiet mode), 2026-12-14 ~16:01 Tehran.
+// Reconstructed from the LMArena page text; content verbatim. UNCOMPILED and UNTESTED.
+// See PolicyCoordinator-037-batch2.kt in this directory for the full batch-2 notes.
+// This file: GuardStore.kt — per Sonnet, ONLY delayClock() and its overload were
+// added vs 0.3.6; the rest is unchanged (verify with diff — see below).
+// FEREYDOUN'S VERIFICATION: diff against the 0.3.6 file confirms only the two
+// delayClock functions were added (no other lines changed). delayClock() reads
+// clockSuspect(wall, persistCheckpoint = false) — no disk write unless a new
+// tamper event is detected. The overload takes an existing wall reading and
+// suspect verdict so callers stay consistent.
 package ir.night.guard
 
 import android.content.Context
@@ -41,6 +51,19 @@ class GuardStore(context: Context) {
         get() = prefs.getLong(KEY_LAST_HEARTBEAT_MS, 0L)
 
     private val bootCount by lazy { Settings.Global.getInt(de.contentResolver, Settings.Global.BOOT_COUNT, -1) }
+
+    /**
+     * One reading of every clock the delay logic needs. persistCheckpoint = false: no disk write
+     * unless a brand-new tamper event is detected.
+     */
+    fun delayClock(): DelayClock {
+        val wall = System.currentTimeMillis()
+        return delayClock(wall, clockSuspect(wall, persistCheckpoint = false))
+    }
+
+    /** For callers that already hold a wall reading and a suspect verdict, so all clocks stay consistent. */
+    fun delayClock(wallMs: Long, suspect: Boolean) =
+        DelayClock(wallMs, SystemClock.elapsedRealtime(), bootCount, suspect)
 
     /** Persist uncaught Throwable diagnostics without ever crashing the caller. */
     @Synchronized

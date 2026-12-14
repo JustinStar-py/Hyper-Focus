@@ -1,3 +1,15 @@
+// Sonnet 5.5 — Hyper Focus 0.3.7 heartbeat wiring ("batch 2b"), 2026-12-14 ~17:12 Tehran.
+// Reconstructed from the LMArena page text; content verbatim. UNCOMPILED and UNTESTED.
+// See README-037-batch2b.md in this directory for the patches, test notes and
+// the open product question.
+// This file: FocusForegroundService.kt — full replacement. Only the title/text
+// branches for failOpenProblem were added vs 0.3.6; without them the status
+// notification would say «محافظت روشن است / طرح روشنی وجود ندارد» while
+// fail-open, which is misleading. If master is off, no status notification
+// appears and only the heartbeat alert shows — deliberate.
+// FEREYDOUN'S VERIFICATION: clock() exists (TimeText.kt); .fa() exists;
+// sync() has a single call site (PolicyCoordinator.reconcile), signature
+// unchanged.
 package ir.night.guard
 
 import android.app.Notification
@@ -17,7 +29,6 @@ import android.util.Log
  * and M5 persistent status notification provider on the existing night_sleep_guard_channel.
  */
 class FocusForegroundService : Service() {
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -84,11 +95,14 @@ class FocusForegroundService : Service() {
                 snapshot.timerActive -> "تایمر یک‌باره فعال است"
                 count == 1 -> "طرح ${snapshot.activePlans.first().name} فعال است"
                 count > 1 -> "$count طرح هم‌زمان فعال‌اند".fa()
+                // Active plans imply a loaded list, so this only shows when nothing is running.
+                snapshot.failOpenProblem != null -> "طرح‌ها بارگذاری نشدند"
                 else -> "محافظت روشن است"
             }
             val text = when {
                 snapshot.timerActive -> "پایان تایمر در ${clock(snapshot.now.plusMillis(snapshot.timerRemainingMillis))}"
                 snapshot.running -> "تغییر بعدی در ${clock(snapshot.nextBoundary!!)}"
+                snapshot.failOpenProblem != null -> "طرح‌های زمان‌بندی‌شده اعمال نمی‌شوند. برنامه را باز کن."
                 else -> snapshot.nextPlan?.let { "طرح بعدی، ${it.plan.name} در ${clock(it.start)}" }
                     ?: "طرح روشنی وجود ندارد."
             }
@@ -123,6 +137,7 @@ class FocusForegroundService : Service() {
                 }
                 return
             }
+
             // Outside active focus sessions, stop the FGS so it does not run unnecessarily.
             runCatching { app.stopService(Intent(app, FocusForegroundService::class.java)) }
             if (snapshot.settings.masterEnabled && manager != null) {

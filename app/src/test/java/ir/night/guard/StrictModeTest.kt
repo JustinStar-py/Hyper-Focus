@@ -103,11 +103,10 @@ class StrictModeTest {
         now += 180_000
         assertEquals(PlanState.GUARD, controller.snapshot().planStates[plan.id])
         ShadowSystemClock.advanceBy(Duration.ofMinutes(3))
-        assertThrows(IllegalStateException::class.java) { controller.savePlan(plan.copy(enabled = false), plan) }
+        assertEquals(ChangeOutcome.REQUESTED, controller.savePlan(plan.copy(enabled = false), plan))
+        // The plan now has a pending loosening request, so a second change to the same plan throws.
         assertThrows(IllegalStateException::class.java) { controller.deletePlan(plan) }
-        assertThrows(IllegalStateException::class.java) {
-            controller.updateSettings(ProtectionSettings(), ProtectionSettings(true))
-        }
+        assertEquals(ChangeOutcome.REQUESTED, controller.updateSettings(ProtectionSettings(), ProtectionSettings(true)))
     }
 
     @Test

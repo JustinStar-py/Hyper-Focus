@@ -17,11 +17,11 @@ class SensitiveBlockingTest {
         val s = state("23:30")
         assertTrue(s.sensitiveProtectionActive)
         for (pkg in PlanEngine.SENSITIVE_BLOCKED_PACKAGES) {
-            assertEquals(FocusDisplay.LOCK_SCREEN, s.display(pkg, false))
+            assertEquals(FocusDisplay.GO_HOME, s.display(pkg, false))
         }
         // Even a stale "exempt" flag must not let a sensitive package through.
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", true))
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.vending", true))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.settings", true))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.vending", true))
     }
 
     @Test fun normalAppLockPlanDoesNotBlockSettings() {
@@ -49,7 +49,7 @@ class SensitiveBlockingTest {
         val s = PlanEngine.evaluate(emptyList(), ProtectionSettings(true), time("23:30", 1))
         assertTrue(s.lockHoursActive)
         assertTrue(s.sensitiveProtectionActive)
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", false))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.settings", false))
         assertEquals(FocusDisplay.NORMAL, s.display("com.example.reader", false))
     }
 
@@ -63,21 +63,21 @@ class SensitiveBlockingTest {
     @Test fun timerBlocksSettingsEvenWithoutPlans() {
         val s = PlanEngine.evaluate(emptyList(), ProtectionSettings(true), time("12:00"), 600_000)
         assertTrue(s.sensitiveProtectionActive)
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.vending", false))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.vending", false))
     }
 
     @Test fun guardStrictPlanBlocksSettings() {
         val s = state("22:45")
         assertEquals(PlanState.GUARD, s.planStates["sleep"])
         assertTrue(s.sensitiveProtectionActive)
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", false))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.settings", false))
     }
 
     @Test fun scheduledStrictPlanBlocksSettings() {
         val s = state("12:00")
         assertEquals(PlanState.SCHEDULED, s.planStates["sleep"])
         assertTrue(s.sensitiveProtectionActive)
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", false))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.settings", false))
         assertEquals(FocusDisplay.NORMAL, s.display("com.example.reader", false))
     }
 
@@ -94,7 +94,7 @@ class SensitiveBlockingTest {
         assertTrue(s.strictFocusActive)
         assertFalse(s.strictPhoneLockActive)
         assertTrue(s.sensitiveProtectionActive)
-        assertEquals(FocusDisplay.LOCK_SCREEN, s.display("com.android.settings", false))
+        assertEquals(FocusDisplay.GO_HOME, s.display("com.android.settings", false))
         assertEquals(FocusDisplay.OVERLAY, s.display("one", false))
     }
 }

@@ -1,3 +1,10 @@
+// Sonnet 5.5 — Hyper Focus 0.3.7 batch 2 (coordinator + store + quiet mode), 2026-12-14 ~16:01 Tehran.
+// Reconstructed from the LMArena page text; content verbatim. UNCOMPILED and UNTESTED.
+// See PolicyCoordinator-037-batch2.kt in this directory for the full batch-2 notes.
+// This file: MessageQuietMode.kt — reconcile now takes muteActive
+// (ProtectionSnapshot.muteMessagesActive) instead of strictFocus; the decision
+// lives in exactly one place. Single call site: PolicyCoordinator.reconcile.
+// Everything else is identical to 0.3.6 (H4 rule recreation, L2 null-check).
 package ir.night.guard
 
 import android.app.AutomaticZenRule
@@ -13,14 +20,17 @@ import android.util.Log
 object MessageQuietMode {
     private const val TAG = "GuardPolicy"
 
-    fun reconcile(context: Context, store: GuardStore, strictFocus: Boolean) {
+    /**
+     * [muteActive] is ProtectionSnapshot.muteMessagesActive: master on, global mute switch on, and
+     * (lock hours, one-shot timer, or an active plan whose own mute switch is on). Nothing else is
+     * re-checked here, so the decision lives in exactly one place.
+     */
+    fun reconcile(context: Context, store: GuardStore, muteActive: Boolean) {
         if (Build.VERSION.SDK_INT < 35) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (!manager.isNotificationPolicyAccessGranted) return
 
-        // Decide from store + strictFocus snapshot so quiet mode stays consistent
-        // across alarm boundaries (including turning OFF cleanly when a session ends).
-        val active = strictFocus && store.repository.settings.muteMessages
+        val active = muteActive
         val storedId = store.messageRuleId
         val existingRule = storedId?.let { id -> runCatching { manager.getAutomaticZenRule(id) }.getOrNull() }
         val existing = if (existingRule != null && existingRule.isEnabled) storedId else null
