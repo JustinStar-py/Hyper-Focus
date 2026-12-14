@@ -402,16 +402,19 @@ class GuardStore(
         private const val CLOCK_TOLERANCE_MS = 5L * 60_000L
         private const val CHECKPOINT_INTERVAL_MS = 60_000L
         private const val RECOVERY_STABLE_MS = 60L * 60_000L
+        // Reject uninitialized baseband / Robolectric 1970 epoch readings from currentNetworkTimeClock().
+        private const val MIN_VALID_NETWORK_EPOCH_MS = 1_700_000_000_000L
 
         /**
          * Reads Android 13+'s local OS-cached network time clock (zero network I/O) and returns
-         * `System.currentTimeMillis() - networkClock.millis()`. Returns null if unavailable or < API 33.
+         * `System.currentTimeMillis() - networkClock.millis()`. Returns null if unavailable, < API 33,
+         * or if the returned epoch is uninitialized (< 2023).
          */
         val defaultNetworkTimeDeltaMs: () -> Long? = {
             if (Build.VERSION.SDK_INT >= 33) {
                 runCatching {
                     val netMs = SystemClock.currentNetworkTimeClock().millis()
-                    System.currentTimeMillis() - netMs
+                    if (netMs >= MIN_VALID_NETWORK_EPOCH_MS) System.currentTimeMillis() - netMs else null
                 }.getOrNull()
             } else {
                 null

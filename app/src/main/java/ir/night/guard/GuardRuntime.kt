@@ -54,6 +54,13 @@ object GuardRuntime {
         }
     }
 
+    internal fun resetForTests() {
+        synchronized(this) {
+            coordinatorInstance = null
+            focusService = null
+        }
+    }
+
     fun isUserUnlocked(context: Context): Boolean {
         val userManager = context.getSystemService(UserManager::class.java)
         return userManager?.isUserUnlocked == true

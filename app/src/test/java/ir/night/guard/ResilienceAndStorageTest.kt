@@ -8,7 +8,9 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.time.LocalTime
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -32,6 +34,16 @@ class ResilienceAndStorageTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val de get() = app.createDeviceProtectedStorageContext()
     private val prefs get() = de.getSharedPreferences("policy_metadata", Context.MODE_PRIVATE)
+
+    @Before
+    fun resetRuntimeBefore() {
+        GuardRuntime.resetForTests()
+    }
+
+    @After
+    fun resetRuntimeAfter() {
+        GuardRuntime.resetForTests()
+    }
 
     @Test
     fun homeScreenDoesNotCrashWhenClockSuspectWithOffPlan() {
@@ -177,7 +189,7 @@ class ResilienceAndStorageTest {
         // and must enter foreground before calling stopForeground/stopSelf.
         val result = service.onStartCommand(Intent(app, FocusForegroundService::class.java), 0, 1)
         assertEquals(android.app.Service.START_NOT_STICKY, result)
-        assertNotNull(shadowOf(service).lastForegroundNotification)
+        assertTrue(shadowOf(service).isForegroundStopped)
         assertTrue(shadowOf(service).isStoppedBySelf)
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
     }

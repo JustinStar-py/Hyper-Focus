@@ -35,6 +35,7 @@ class NavigationTest {
             host.pause().stop().destroy()
             GuardRuntime.policyExecutor.submit {}.get()
             shadowOf(Looper.getMainLooper()).idle()
+            GuardRuntime.resetForTests()
         }
     }
 }
