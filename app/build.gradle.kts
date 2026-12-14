@@ -32,6 +32,13 @@ android {
         viewBinding = false
     }
 
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+        htmlReport = true
+        sarifReport = true
+    }
+
     // Fixed release keystore (env-based): set RELEASE_KEYSTORE_FILE (+ PASSWORD / ALIAS /
     // KEY_PASSWORD) in CI to sign release builds with the same key every time, so updates
     // install over the old build. Without them the release build stays unsigned and
@@ -53,7 +60,12 @@ android {
             if (releaseKeystoreFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
         debug {
             isDebuggable = true

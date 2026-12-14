@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">هایپر فوکوس</string>
     <string name="guard_status_channel">وضعیت %1$s</string>
-    <string name="focus_accessibility_description">هایپر فوکوس هنگام تمرکز فقط نام برنامه‌ای که باز می‌شود را بررسی می‌کند. این مجوز برای نمایش صفحه تمرکز و قفل‌کردن نمایشگر در حالت سخت‌گیرانه است. متن صفحه خوانده نمی‌شود.</string>
+    <string name="focus_accessibility_description">هایپر فوکوس هنگام تمرکز فقط نام پکیج پنجره‌های باز (از جمله پنجرهٔ شناور و تقسیم صفحه) را بررسی می‌کند تا صفحهٔ تمرکز یا قفل نمایشگر را اعمال کند. هیچ متن یا محتوایی از صفحه خوانده یا ذخیره نمی‌شود.</string>
 </resources>

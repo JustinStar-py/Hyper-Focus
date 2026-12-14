@@ -29,10 +29,20 @@ object GuardRuntime {
 
     val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
-    /** Serializes SharedPreferences, and PackageManager work off the UI thread. */
+    /** Serializes policy persistence, SharedPreferences/AtomicFile writes, and reconcile work off the UI thread. */
     val policyExecutor: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "guard-policy").apply { isDaemon = true }
+        }
+    }
+
+    /** Separate lightweight executor for UI app icon/label decoding so it never stalls policy commits. */
+    val iconExecutor: ExecutorService by lazy {
+        Executors.newFixedThreadPool(2) { runnable ->
+            Thread(runnable, "guard-ui-icons").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
         }
     }
 
@@ -57,13 +67,13 @@ object GuardRuntime {
                 block()
             } catch (t: Throwable) {
                 Log.e(TAG, "Policy task failed ($tag)", t)
-                runCatching { GuardStore(appContext).recordError("exec:$tag", t) }
+                runCatching { coordinator(appContext).store.recordError("exec:$tag", t) }
             }
         }
     }
 
     /**
-     * Phase 0 diagnostics: log recent process exit reasons (API 30+) to distinguish
+     * Log recent process exit reasons (API 30+) to distinguish
      * REASON_CRASH vs SIGKILL/LMK vs force-stop/user-requested on HyperOS.
      */
     fun logLastProcessExit(context: Context) {
@@ -77,12 +87,11 @@ object GuardRuntime {
                 return
             }
             for (info in reasons) {
-                Log.i(
-                    TAG,
-                    "ProcessExitInfo: reason=${exitReasonName(info.reason)}(${info.reason}) " +
-                        "status=${info.status} importance=${info.importance}" +
-                        "ts=${info.timestamp} desc=${info.description}"
-                )
+                val msg = "reason=${exitReasonName(info.reason)}(${info.reason}) " +
+                    "status=${info.status} importance=${info.importance} " +
+                    "ts=${info.timestamp} desc=${info.description}"
+                Log.i(TAG, "ProcessExitInfo: $msg")
+                runCatching { coordinatorInstance?.store?.recordDiagnostic("I", "exit-info", msg) }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Unable to read ProcessExitInfo", t)

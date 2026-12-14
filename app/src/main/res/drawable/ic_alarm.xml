@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Pixel alarm clock -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,5h3v2h-3zM17,5h3v2h-3zM8,6h8v2h-8zM6,8h2v2h-2zM16,8h2v2h-2zM5,10h2v6h-2zM17,10h2v6h-2zM6,16h2v2h-2zM16,16h2v2h-2zM8,18h8v2h-8zM11,9h2v5h-2zM13,13h2v2h-2zM6,19h2v2h-2zM16,19h2v2h-2z" />
+</vector>

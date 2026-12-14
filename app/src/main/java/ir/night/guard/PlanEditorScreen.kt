@@ -1,23 +1,18 @@
-// Hyper Focus 0.3.7 — PlanEditorScreen.kt (UI batch, part 2/5). UNCOMPILED.
-// Full-screen plan editor. Draft lives in MainActivity.editorDraft (not in widgets).
-//  - Structural edits (switches, chips, times, type, days) -> draft.refresh -> render(), and the
-//    TalkBack focus is put back on the same control (focusTag).
-//  - Typing (name, guard) -> draft.light only repaints dependent lines, so keyboard/focus stay.
-//  - Save closes the editor ONLY on success (change(onDone)); delete too. Failure keeps the draft.
-//  - Rotation: EditorDraft.writeTo(Bundle) / MainActivity.restoreDraft(Bundle) (no Parcelable).
-//  - 0.3.7: strict => guard >= STRICT_MIN_GUARD_MINUTES (UI never offers less, toggling strict raises it),
-//    per-plan mute switch, pending-request banner, ChangeNote for PARTIAL, delete via confirmDanger.
-// Also defines cardTitle() and section() (do NOT add them again in UiKit).
 package ir.night.guard
 
 import android.app.TimePickerDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.TextView
@@ -27,7 +22,7 @@ import java.time.LocalTime
 import java.util.UUID
 
 /** Same wording as PolicyCoordinator's exception, so UI and engine agree. */
-const val PENDING_PLAN_MESSAGE = "برای این طرح یک درخواست در انتظار هست. اول آن را لغو کن."
+const val PENDING_PLAN_MESSAGE = PolicyMessages.PENDING_PLAN_EXISTS
 
 /**
  * strict on an APP_LOCK plan counts as "strict plan enabled" (Settings/installer always closed),
@@ -37,16 +32,16 @@ private const val STRICT_ON_APP_LOCK = true
 
 // ───────────────────────── small shared helpers ─────────────────────────
 
-fun MainActivity.cardTitle(value: String, size: Int = 20): TextView = heading(value, size)
+fun MainActivity.cardTitle(value: String, size: Int = 18): TextView = heading(value, size)
 
-/** Section title (TalkBack heading) + divider. Returns a view; add it with body.addView. */
+/** Section title (TalkBack heading). Kept for callers; editor uses grouped cards. */
 fun MainActivity.section(value: String): LinearLayout = column().apply {
-    setPadding(0, dp(12), 0, dp(4))
-    addView(heading(value, 20))
-    addDivider()
+    setPadding(0, dp(Space.MD), 0, dp(Space.XS))
+    addView(heading(value, 18))
+    addDivider(Space.XS)
 }
 
-/** "حذف طرح" for a pending delete, otherwise "تغییر طرح". Reusable by the home screen (part 3). */
+/** "حذف طرح" for a pending delete, otherwise "تغییر طرح". Reusable by the home screen. */
 fun planPendingWhat(p: PendingChange): String =
     if (p is PendingChange.OfPlan && p.target == null) "حذف طرح" else "تغییر طرح"
 
@@ -209,10 +204,6 @@ fun MainActivity.restoreDraft(b: Bundle): EditorDraft? {
 
 // ───────────────────────── save preview ─────────────────────────
 
-/**
- * PARTIAL for a plan: the real split is decided by Loosening in the coordinator, so this text is
- * deliberately general. If Loosening can describe the split, build the note from it instead.
- */
 private val planPartialNote = ChangeNote(
     applied = "بخش سخت‌گیرانهٔ تغییرات این طرح.",
     waiting = "بخش شل‌کننده (مثل خاموش‌کردن طرح یا سخت‌گیری، کم‌کردن روز یا برنامه، کوتاه‌کردن اجرا یا گارد)."
@@ -268,21 +259,28 @@ fun MainActivity.editorPage(s: ProtectionSnapshot, draft: EditorDraft) {
         draft.refresh?.invoke()
     }
 
-    body.addView(cardTitle(if (original == null) "طرح جدید" else "ویرایش طرح", 24))
     if (original == null) {
-        body.addView(label("طرح جدید؛ تا وقتی ذخیره نشده، هیچ محدودیتی اعمال نمی‌شود."))
+        body.addView(
+            hint("تا وقتی ذخیره نکرده‌ای، هیچ محدودیتی اعمال نمی‌شود."),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.MD) }
+        )
     } else if (strictEnabled) {
-        body.addView(hint("اگر تغییری حفاظت را شل کند (مثل خاموش‌کردن طرح یا سخت‌گیری)، ذخیره‌اش درخواست ثبت می‌کند و بعد از $LOOSENING_DELAY_HOURS ساعت و در اولین فرصت خارج از گارد یا اجرا اعمال می‌شود.".fa()))
+        banner(
+            "اگر تغییری حفاظت را شل کند، ذخیره‌اش درخواست ثبت می‌کند و بعد از $LOOSENING_DELAY_HOURS ساعت و در اولین فرصت خارج از گارد یا اجرا اعمال می‌شود.".fa(),
+            palette.accent,
+            palette.accentContainer,
+            R.drawable.ic_hourglass
+        )
     }
 
     if (pending != null) {
-        accentCard(palette.guard) {
-            addView(label("این طرح یک درخواست در انتظار دارد؛ تا لغو یا اعمال آن، ویرایش یا حذف طرح ممکن نیست.", 16))
+        accentCard(palette.guard, palette.guardContainer) {
+            addView(label("این طرح یک درخواست در انتظار دارد؛ تا لغو یا اعمال آن، ویرایش یا حذف طرح ممکن نیست.", 14, palette.ink))
             addView(planPendingLine(s, pending))
         }
     }
 
-    // Problems after the first failed save (live region; rebuilt only when the list changes).
+    // Validation errors live region
     val errorBox = column().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     body.addView(errorBox)
     var shownIssues: List<String>? = null
@@ -291,139 +289,191 @@ fun MainActivity.editorPage(s: ProtectionSnapshot, draft: EditorDraft) {
         if (list == shownIssues) return
         shownIssues = list
         errorBox.removeAllViews()
-        list.forEach { errorBox.addView(label("• $it", 16, palette.danger)) }
+        if (list.isNotEmpty()) {
+            val boxPanel = column().apply {
+                background = box(palette.dangerContainer, Radius.MD, withAlpha(palette.danger, 0x88))
+                setPadding(dp(Space.MD), dp(Space.MD), dp(Space.MD), dp(Space.MD))
+                list.forEach { msg ->
+                    addView(row().apply {
+                        addView(iconView(R.drawable.ic_warn, 16, palette.danger))
+                        addView(hSpacer(Space.SM))
+                        flex(label(msg, 14, palette.danger, bold = true))
+                    })
+                }
+            }
+            errorBox.addView(boxPanel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.MD) })
+        }
     }
 
-    // ── name & status
-    body.addView(section("نام و وضعیت"))
-    body.addView(field("نام طرح", draft.name).apply {
-        watch { draft.name = text.toString(); draft.light?.invoke() }
-    })
-    body.addView(
-        switchRow("طرح روشن", "وقتی خاموش است، در هیچ ساعتی اجرا نمی‌شود.", draft.enabled, true, null) {
-            draft.enabled = !draft.enabled
-            redraw("enabled")
-        }.tagged("enabled")
-    )
-    body.addView(
-        switchRow("سخت‌گیر هنگام اجرا", strictSubtitle(draft), draft.strict, true, null) {
-            draft.strict = !draft.strict
-            if (draft.strict) draft.raiseGuardForStrict()
-            redraw("strict")
-        }.tagged("strict")
-    )
-    if (draft.effectiveStrict && draft.enabled) {
-        body.addView(label("با طرح روشن و محافظت کلی روشن، تنظیمات سیستم و نصب‌کننده همیشه بسته‌اند — نه فقط هنگام اجرا.", tint = palette.guard))
-    }
-    val muteSubtitle = "فقط وقتی همین طرح در حال اجراست اثر دارد، نه در گارد؛ به سخت‌گیر بودن وابسته نیست." +
-        if (!s.settings.muteMessages) " سوییچ کلی بی‌صدا کردن پیام‌ها در تنظیمات خاموش است؛ تا روشن‌شدنش این گزینه اثری ندارد." else ""
-    body.addView(
-        switchRow("بی‌صدا کردن پیام‌ها در زمان اجرا", muteSubtitle, draft.mute, lockReason == null, lockReason) {
-            draft.mute = !draft.mute
-            redraw("mute")
-        }.tagged("mute")
-    )
-
-    // ── lock type
-    body.addView(section("نوع قفل"))
-    body.addView(
-        typeCard("قفل گوشی", "وقتی اجرا شد، نمایشگر قفل می‌شود.", draft.type == PlanType.PHONE_LOCK) {
-            if (draft.type != PlanType.PHONE_LOCK) { draft.type = PlanType.PHONE_LOCK; redraw("type_phone") }
-        }.tagged("type_phone"),
-        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-    )
-    body.addView(
-        typeCard("قفل برنامه‌ها", "فقط برنامه‌های انتخابی محدود می‌شوند.", draft.type == PlanType.APP_LOCK) {
-            if (draft.type != PlanType.APP_LOCK) { draft.type = PlanType.APP_LOCK; redraw("type_app") }
-        }.tagged("type_app"),
-        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-    )
-    if (draft.type == PlanType.APP_LOCK) {
-        body.addView(action("انتخاب برنامه‌ها · ${draft.apps.size}".fa()) {
-            appPicker(draft.apps) { draft.apps = it; redraw("apps") }
-        }.tagged("apps"))
-        if (draft.apps.isNotEmpty()) body.addView(label(appNames(draft.apps), tint = palette.subtle))
-    }
-
-    // ── run time
-    body.addView(section("زمان اجرا"))
-    body.addView(hint("زمان‌ها به وقت تهران هستند."))
-    body.addView(row().apply {
+    // ── Card 1: Name & switches
+    card {
+        addView(heading("نام و وضعیت", 18))
+        addView(spacer(Space.SM))
+        addView(field("نام طرح (مثلاً خواب شبانه)", draft.name).apply {
+            watch { draft.name = text.toString(); draft.light?.invoke() }
+        })
+        addView(spacer(Space.MD))
         addView(
-            timeBox("شروع", draft.start) { pickTime(draft.start) { draft.start = it; redraw("start") } }.tagged("start"),
-            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) }
+            switchRow("طرح روشن", "وقتی خاموش است، در هیچ ساعتی اجرا نمی‌شود.", draft.enabled, true, null) {
+                draft.enabled = !draft.enabled
+                redraw("enabled")
+            }.tagged("enabled")
+        )
+        addDivider(Space.XS)
+        addView(
+            switchRow("سخت‌گیر هنگام اجرا", strictSubtitle(draft), draft.strict, true, null) {
+                draft.strict = !draft.strict
+                if (draft.strict) draft.raiseGuardForStrict()
+                redraw("strict")
+            }.tagged("strict")
+        )
+        if (draft.effectiveStrict && draft.enabled) {
+            addView(spacer(Space.XS))
+            addView(hint("با طرح سخت‌گیر روشن و محافظت کلی روشن، تنظیمات سیستم و نصب‌کننده همیشه بسته‌اند.", palette.guard))
+        }
+        addDivider(Space.XS)
+        val muteSubtitle = "فقط هنگام اجرای همین طرح اثر دارد (مستقل از سخت‌گیری)." +
+            if (!s.settings.muteMessages) " سوییچ کلی بی‌صدا کردن در تنظیمات خاموش است." else ""
+        addView(
+            switchRow("بی‌صدا کردن پیام‌ها در زمان اجرا", muteSubtitle, draft.mute, lockReason == null, lockReason) {
+                draft.mute = !draft.mute
+                redraw("mute")
+            }.tagged("mute")
+        )
+    }
+
+    // ── Card 2: Lock type
+    card {
+        addView(heading("نوع قفل", 18))
+        addView(spacer(Space.SM))
+        addView(
+            typeCard("قفل گوشی", "در زمان اجرا دسترسی به گوشی محدود می‌شود.", draft.type == PlanType.PHONE_LOCK) {
+                if (draft.type != PlanType.PHONE_LOCK) { draft.type = PlanType.PHONE_LOCK; redraw("type_phone") }
+            }.tagged("type_phone"),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.SM) }
         )
         addView(
-            timeBox("پایان", draft.end) { pickTime(draft.end) { draft.end = it; redraw("end") } }.tagged("end"),
-            LinearLayout.LayoutParams(0, -2, 1f)
+            typeCard("قفل برنامه‌ها", "فقط برنامه‌های انتخابی محدود می‌شوند.", draft.type == PlanType.APP_LOCK) {
+                if (draft.type != PlanType.APP_LOCK) { draft.type = PlanType.APP_LOCK; redraw("type_app") }
+            }.tagged("type_app")
         )
-    })
-    val minutes = Duration.between(draft.start, draft.end).toMinutes().let { if (it <= 0) it + 24 * 60 else it }
-    body.addView(hint(("مدت: ${minutes / 60} ساعت و ${minutes % 60} دقیقه" +
-        if (draft.end <= draft.start) " · پایان در روز بعد" else "").fa()))
+        if (draft.type == PlanType.APP_LOCK) {
+            addView(spacer(Space.MD))
+            addView(action("انتخاب برنامه‌ها · ${draft.apps.size}".fa()) {
+                appPicker(draft.apps) { draft.apps = it; redraw("apps") }
+            }.tagged("apps"), LinearLayout.LayoutParams(-1, -2))
+            if (draft.apps.isNotEmpty()) {
+                addView(spacer(Space.XS))
+                val namesView = hint("")
+                addView(namesView)
+                AppDisplayCache.bindLabelsAsync(this@editorPage, draft.apps, namesView)
+            }
+        }
+    }
 
-    // ── days
-    body.addView(section("روزهای شروع طرح"))
-    body.addView(row().apply {
-        listOf(
-            "هر روز" to week.toSet(),
-            "شنبه تا چهارشنبه" to week.subList(0, 5).toSet(),
-            "پنجشنبه و جمعه" to week.subList(5, 7).toSet()
-        ).forEachIndexed { i, (title, set) ->
+    // ── Card 3: Run time & days
+    card {
+        addView(heading("زمان و روزهای شروع", 18))
+        addView(hint("زمان‌ها به وقت تهران هستند."))
+        addView(spacer(Space.SM))
+        addView(row().apply {
             addView(
-                action2(title) { draft.days = set; redraw("days_$i") }.tagged("days_$i"),
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(3); marginEnd = dp(3) }
+                timeBox("شروع", draft.start) { pickTime(draft.start) { draft.start = it; redraw("start") } }.tagged("start"),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(Space.SM) }
             )
-        }
-    })
-    body.addView(dayGrid(draft) { redraw(it) })
+            addView(
+                timeBox("پایان", draft.end) { pickTime(draft.end) { draft.end = it; redraw("end") } }.tagged("end"),
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+        })
+        val minutes = Duration.between(draft.start, draft.end).toMinutes().let { if (it <= 0) it + 24 * 60 else it }
+        addView(spacer(Space.SM))
+        addWrap(
+            statusPill(
+                ("مدت: ${minutes / 60} ساعت و ${minutes % 60} دقیقه" +
+                    if (draft.end <= draft.start) " · پایان در روز بعد" else "").fa(),
+                palette.accent,
+                palette.accentContainer
+            )
+        )
 
-    // ── guard
-    body.addView(section("گارد"))
-    val presets = if (draft.effectiveStrict) listOf(30, 60, 120) else listOf(0, 15, 30, 60, 120)
-    val presetChips = mutableListOf<Pair<Button, Int>>()
-    body.addView(row().apply {
-        for (n in presets) {
-            val b = pickChip(n.toString().fa(), draft.guardText.toIntOrNull() == n, "$n دقیقه".fa()) {
-                draft.guardText = n.toString().fa()
-                redraw("guard_$n")
-            }.tagged("guard_$n")
-            presetChips.add(b to n)
-            addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
-        }
-    })
-    body.addView(field("گارد به دقیقه", draft.guardText, true).apply {
-        watch { draft.guardText = text.toString(); draft.light?.invoke() }
-    })
-    if (draft.effectiveStrict) {
-        body.addView(hint("گارد طرح سخت‌گیر حداقل $STRICT_MIN_GUARD_MINUTES دقیقه است.".fa()))
+        addDivider(Space.MD)
+
+        addView(row().apply {
+            listOf(
+                "هر روز" to week.toSet(),
+                "شنبه تا ۴شنبه" to week.subList(0, 5).toSet(),
+                "پنجشنبه و جمعه" to week.subList(5, 7).toSet()
+            ).forEachIndexed { i, (title, set) ->
+                val isMatch = draft.days == set
+                addView(
+                    chip(title, isMatch) { draft.days = set; redraw("days_$i") }.tagged("days_$i"),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        if (i > 0) marginStart = dp(6)
+                    }
+                )
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.SM) })
+        addView(dayGrid(draft) { redraw(it) })
     }
-    val guardView = label("", 14, palette.guard)
-    body.addView(guardView)
 
-    fun paintGuard() {
-        val (text, valid) = guardLineText(draft)
-        guardView.text = text
-        guardView.setTextColor(if (valid) palette.guard else palette.danger)
-        presetChips.forEach { (b, n) ->
-            stylePick(b, n.toString().fa(), draft.guardText.toIntOrNull() == n, "$n دقیقه".fa())
+    // ── Card 4: Guard
+    card {
+        addView(heading("گارد پیش از شروع", 18))
+        addView(spacer(Space.SM))
+        val presets = if (draft.effectiveStrict) listOf(30, 60, 120) else listOf(0, 15, 30, 60, 120)
+        val presetChips = mutableListOf<Pair<Button, Int>>()
+        addView(row().apply {
+            presets.forEachIndexed { idx, n ->
+                val b = pickChip(n.toString().fa(), draft.guardText.toIntOrNull() == n, "$n دقیقه".fa(), showCheckIcon = false) {
+                    draft.guardText = n.toString().fa()
+                    redraw("guard_$n")
+                }.tagged("guard_$n")
+                presetChips.add(b to n)
+                addView(
+                    b,
+                    LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        if (idx > 0) marginStart = dp(4)
+                    }
+                )
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.SM) })
+        addView(field("گارد به دقیقه", draft.guardText, true).apply {
+            watch { draft.guardText = text.toString(); draft.light?.invoke() }
+        })
+        if (draft.effectiveStrict) {
+            addView(spacer(Space.XS))
+            addView(hint("گارد طرح سخت‌گیر حداقل $STRICT_MIN_GUARD_MINUTES دقیقه است.".fa()))
         }
+        val guardView = hint("", palette.guard)
+        addView(guardView)
+
+        fun paintGuard() {
+            val (text, valid) = guardLineText(draft)
+            guardView.text = text
+            guardView.setTextColor(if (valid) palette.guard else palette.danger)
+            presetChips.forEach { (b, n) ->
+                stylePick(b, n.toString().fa(), draft.guardText.toIntOrNull() == n, "$n دقیقه".fa(), showCheckIcon = false)
+            }
+        }
+
+        draft.light = {
+            paintErrors()
+            paintGuard()
+        }
+        draft.light?.invoke()
     }
 
-    draft.light = {
-        paintErrors()
-        paintGuard()
+    // ── Card 5: Behavior summary
+    card(elevated = true) {
+        addView(heading("خلاصهٔ رفتار هنگام اجرا", 17))
+        addView(label(behaviorLine(draft), 14, palette.subtle, bold = false))
     }
-    draft.light?.invoke()
 
-    // ── behavior
-    body.addView(section("رفتار هنگام اجرا"))
-    body.addView(label(behaviorLine(draft), tint = palette.subtle))
-
-    // ── delete
+    // ── Danger delete
     if (original != null) {
         body.addView(
-            action2("حذف طرح") {
+            action2("حذف طرح", danger = true) {
                 val fresh = controller.snapshot()
                 if (fresh.pendingFor(original.id) != null) {
                     alert(PENDING_PLAN_MESSAGE)
@@ -438,8 +488,8 @@ fun MainActivity.editorPage(s: ProtectionSnapshot, draft: EditorDraft) {
                 ) {
                     change(onDone = { closeEditor() }) { controller.deletePlan(original) }
                 }
-            }.apply { setTextColor(palette.danger) }.tagged("delete"),
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18); bottomMargin = dp(12) }
+            }.tagged("delete"),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(Space.SM); bottomMargin = dp(Space.MD) }
         )
     }
 
@@ -480,23 +530,14 @@ private fun behaviorLine(draft: EditorDraft): String = when {
     else -> "صفحهٔ تمرکز روی برنامه‌ها قرار می‌گیرد."
 }
 
-private fun MainActivity.appNames(packages: Set<String>): String {
-    val names = packages.map { pkg ->
-        runCatching {
-            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-        }.getOrNull() ?: pkg
-    }
-    return names.sorted().joinToString("، ")
-}
-
 // ───────────────────────── private widgets ─────────────────────────
 
 private fun <T : View> T.tagged(key: String): T = apply { tag = key }
 
 private fun MainActivity.dayGrid(draft: EditorDraft, redraw: (String) -> Unit): LinearLayout = column().apply {
-    week.chunked(4).forEach { group ->
+    week.chunked(4).forEachIndexed { rowIdx, group ->
         addView(row().apply {
-            group.forEach { day ->
+            group.forEachIndexed { colIdx, day ->
                 val selected = day in draft.days
                 val index = week.indexOf(day)
                 addView(
@@ -504,17 +545,43 @@ private fun MainActivity.dayGrid(draft: EditorDraft, redraw: (String) -> Unit): 
                         draft.days = if (selected) draft.days - day else draft.days + day
                         redraw("day_$index")
                     }.tagged("day_$index"),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(3); marginEnd = dp(3); bottomMargin = dp(6) }
+                    LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        if (colIdx > 0) marginStart = dp(6)
+                        if (rowIdx == 0) bottomMargin = dp(6)
+                    }
                 )
             }
         })
     }
 }
 
+/** Custom radio indicator drawn with crisp vector-clean GradientDrawable rings (no Unicode glyph hacks). */
+private fun MainActivity.radioIndicator(selected: Boolean): FrameLayout = FrameLayout(this).apply {
+    val outerSize = dp(22)
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.TRANSPARENT)
+        setStroke(dp(2), if (selected) palette.accent else palette.subtle)
+    }
+    if (selected) {
+        val dot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.accent)
+            }
+        }
+        addView(dot, FrameLayout.LayoutParams(dp(10), dp(10), Gravity.CENTER))
+    }
+    layoutParams = LinearLayout.LayoutParams(outerSize, outerSize).apply { marginEnd = dp(Space.MD) }
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+}
+
 private fun MainActivity.typeCard(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit): LinearLayout =
     row().apply {
-        background = box(if (selected) palette.accent else palette.surface)
-        setPadding(dp(14), dp(12), dp(14), dp(12))
+        val bg = if (selected) palette.accentContainer else palette.inset
+        val stroke = if (selected) palette.accent else palette.border
+        background = pressable(box(bg, Radius.MD, stroke, strokeDp = if (selected) 2 else 1), Radius.MD)
+        setPadding(dp(Space.MD), dp(Space.MD), dp(Space.MD), dp(Space.MD))
         isClickable = true
         isFocusable = true
         contentDescription = "$title، $subtitle"
@@ -527,56 +594,71 @@ private fun MainActivity.typeCard(title: String, subtitle: String, selected: Boo
                 info.isChecked = selected
             }
         })
-        addView(label(if (selected) "◉" else "○", 20, if (selected) palette.background else palette.subtle))
+        addView(radioIndicator(selected))
         flex(column().apply {
-            addView(label(title, 18, if (selected) palette.background else palette.ink))
-            addView(label(subtitle, 14, if (selected) palette.background else palette.subtle))
+            addView(label(title, 16, palette.ink, bold = true))
+            addView(label(subtitle, 13, palette.subtle, bold = false))
         })
     }
 
 private fun MainActivity.timeBox(title: String, time: LocalTime, onClick: () -> Unit): LinearLayout = column().apply {
-    background = box(palette.surface)
-    setPadding(dp(14), dp(12), dp(14), dp(12))
+    background = pressable(box(palette.inset, Radius.MD, palette.borderStrong), Radius.MD)
+    setPadding(dp(Space.MD), dp(Space.MD), dp(Space.MD), dp(Space.MD))
     isClickable = true
     isFocusable = true
     contentDescription = "$title، ${spokenTime(time.toString())}".fa()
     setOnClickListener { onClick() }
-    addView(label(title, 14, palette.subtle))
-    addView(label(time.toString().fa(), 24))
+    addView(label(title, 13, palette.subtle, bold = true))
+    addView(tabularLabel(time.toString().fa(), 24, palette.accent, bold = true))
 }
 
-/** Selection chip: "✓" prefix + isSelected + spoken state, so colour is never the only signal. */
-private fun MainActivity.stylePick(b: Button, title: String, selected: Boolean, description: String) {
-    b.text = (if (selected) "✓ " else "") + title
-    b.setTextColor(if (selected) palette.background else palette.accent)
-    b.background = pressable(box(if (selected) palette.accent else palette.inset))
+/** Selection chip using crisp vector checkmark icon (ic_check) + isSelected + spoken state. */
+private fun MainActivity.stylePick(
+    b: Button,
+    title: String,
+    selected: Boolean,
+    description: String,
+    showCheckIcon: Boolean = true
+) {
+    b.text = title
+    val fg = if (selected) palette.onAccent else palette.ink
+    val bg = if (selected) palette.accent else palette.inset
+    b.setTextColor(fg)
+    b.background = pressable(
+        box(bg, Radius.MD, if (selected) Color.TRANSPARENT else palette.border),
+        Radius.MD
+    )
+    b.compoundDrawablePadding = dp(3)
+    b.setCompoundDrawablesRelative(
+        if (selected && showCheckIcon) tintedIcon(R.drawable.ic_check, 12, fg) else null,
+        null,
+        null,
+        null
+    )
     b.isSelected = selected
     b.contentDescription = "$description، ${if (selected) "انتخاب‌شده" else "انتخاب‌نشده"}"
 }
 
-/** Named pickChip on purpose: UiKit.chip(text,tint) and PixelTheme.chip(...) already exist. */
 private fun MainActivity.pickChip(
     title: String,
     selected: Boolean,
     description: String = title,
+    showCheckIcon: Boolean = true,
     onClick: () -> Unit
 ): Button = Button(this).apply {
-    textSize = 16f
+    textSize = 13f
+    isAllCaps = false
+    typeface = Typeface.DEFAULT_BOLD
     minimumHeight = dp(48)
     minimumWidth = dp(48)
     isClickable = true
     isFocusable = true
-    setPadding(dp(6), dp(6), dp(6), dp(6))
-    stylePick(this, title, selected, description)
+    stateListAnimator = null
+    setPadding(dp(4), dp(6), dp(4), dp(6))
+    stylePick(this, title, selected, description, showCheckIcon)
     setOnClickListener { onClick() }
 }
 
-// ───────────────────────── legacy bridge (0.3.6 HomeScreen) ─────────────────────────
-
-/**
- * LEGACY bridge for the 0.3.6 HomeScreen, which calls editor(p)/editor(null).
- * Routes to the new full-screen editor. Removed when Opus UI part 3 replaces Home.
- */
 fun MainActivity.editor(original: Plan?) {
     openEditor(original)
 }

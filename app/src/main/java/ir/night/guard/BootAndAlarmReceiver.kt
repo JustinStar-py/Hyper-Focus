@@ -28,7 +28,7 @@ class BootAndAlarmReceiver : BroadcastReceiver() {
                 reconciled = true
             } catch (t: Throwable) {
                 Log.e(TAG, "Reconciliation failed for $action", t)
-                runCatching { GuardStore(appContext).recordError("receiver:$action", t) }
+                runCatching { GuardRuntime.coordinator(appContext).store.recordError("receiver:$action", t) }
             } finally {
                 // Guarantee the alarm chain never dies even if reconcile() threw before scheduling.
                 if (!reconciled) {

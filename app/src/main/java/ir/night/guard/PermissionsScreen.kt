@@ -6,38 +6,138 @@ import android.content.*
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
+import android.widget.LinearLayout
 
 fun MainActivity.exact() = Build.VERSION.SDK_INT < 31 ||
     getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
 
-fun MainActivity.permissions() {
+fun MainActivity.permissions(s: ProtectionSnapshot) {
     val connected = GuardRuntime.focusService != null
+    val exactReady = exact()
     val notices = getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
     val battery = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
-    card {
-        val count = listOf(connected, exact(), notices, battery).count { it }
-        addView(label("دسترسی‌ها  ·  $count از ۴".fa(), 22))
-        addView(progress(count, 4))
-        addView(action(if (connected) "دسترسی‌پذیری متصل است" else "اتصال دسترسی‌پذیری") {
-            confirm(getString(R.string.focus_accessibility_description)) {
-                safeStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        })
-        if (!exact()) {
-            addView(label("بدون زمان‌بندی دقیق، اجرای طرح ممکن است با تأخیر شروع یا تمام شود.", tint = palette.guard))
-            addView(action("اجازهٔ زمان‌بندی دقیق") {
-                if (Build.VERSION.SDK_INT >= 31) safeStart(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+    val sensitiveBlocked = s.sensitiveProtectionActive && connected
+
+    fun permissionRow(
+        title: String,
+        subtitle: String,
+        ok: Boolean,
+        buttonTitle: String,
+        onClick: () -> Unit
+    ): LinearLayout = column().apply {
+        addView(row().apply {
+            addView(iconView(if (ok) R.drawable.ic_shield_ok else R.drawable.ic_warn, 20, if (ok) palette.active else palette.guard))
+            addView(hSpacer(Space.SM))
+            flex(column().apply {
+                addView(label(title, 15, palette.ink, bold = true))
+                addView(label(subtitle, 13, palette.subtle, bold = false))
             })
-        } else addView(label("زمان‌بندی دقیق آماده است"))
-        addView(action(if (notices) "تنظیمات اعلان‌ها" else "فعال‌سازی اعلان‌ها") {
-            if (!notices && Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 22)
-            else safeStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         })
-        addView(action(if (battery) "باتری بدون محدودیت" else "تنظیمات باتری") { batterySettings() })
+        addView(spacer(Space.SM))
+        addView(
+            if (ok) action2(buttonTitle, click = onClick) else action(buttonTitle, click = onClick),
+            LinearLayout.LayoutParams(-1, -2)
+        )
+    }
+
+    card {
+        val count = listOf(connected, exactReady, notices, battery).count { it }
+        addView(row().apply {
+            flex(heading("دسترسی‌ها و پایداری", 20))
+            addView(
+                statusPill(
+                    "$count از ۴".fa(),
+                    if (count == 4) palette.active else palette.guard,
+                    if (count == 4) palette.activeContainer else palette.guardContainer
+                )
+            )
+        })
+        addView(spacer(Space.SM))
+        addView(meter(count / 4f, if (count == 4) palette.active else palette.accent), LinearLayout.LayoutParams(-1, dp(8)))
+        if (sensitiveBlocked) {
+            addView(spacer(Space.SM))
+            addView(hint(PolicyMessages.SENSITIVE_LOCKED_ACTION, palette.guard))
+        }
+
+        addDivider(Space.MD)
+
+        addView(
+            permissionRow(
+                title = "سرویس دسترسی‌پذیری",
+                subtitle = if (connected) "متصل و در حال پایش پنجره‌ها" else "برای نمایش صفحهٔ تمرکز و قفل صفحه لازم است.",
+                ok = connected,
+                buttonTitle = if (connected) "مدیریت دسترسی‌پذیری" else "اتصال دسترسی‌پذیری"
+            ) {
+                if (sensitiveBlocked) {
+                    alert(PolicyMessages.SENSITIVE_LOCKED_ACTION)
+                    return@permissionRow
+                }
+                confirm(getString(R.string.focus_accessibility_description)) {
+                    safeStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+        )
+
+        addDivider(Space.MD)
+
+        addView(
+            permissionRow(
+                title = "زمان‌بندی دقیق",
+                subtitle = if (exactReady) "اجرای طرح‌ها سر ساعت دقیق شروع و تمام می‌شود." else "بدون این مجوز اجرای طرح ممکن است با تأخیر انجام شود.",
+                ok = exactReady,
+                buttonTitle = if (exactReady) "آماده است" else "اجازهٔ زمان‌بندی دقیق"
+            ) {
+                if (exactReady) {
+                    showSnackbar("زمان‌بندی دقیق فعال است.")
+                    return@permissionRow
+                }
+                if (sensitiveBlocked) {
+                    alert(PolicyMessages.SENSITIVE_LOCKED_ACTION)
+                    return@permissionRow
+                }
+                if (Build.VERSION.SDK_INT >= 31) {
+                    safeStart(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                }
+            }
+        )
+
+        addDivider(Space.MD)
+
+        addView(
+            permissionRow(
+                title = "اعلان‌ها",
+                subtitle = if (notices) "وضعیت تمرکز و هشدارهای قطع محافظ نمایش داده می‌شوند." else "برای هشدار توقف محافظ و اعلان وضعیت لازم است.",
+                ok = notices,
+                buttonTitle = if (notices) "تنظیمات اعلان‌ها" else "فعال‌سازی اعلان‌ها"
+            ) {
+                if (sensitiveBlocked) {
+                    alert(PolicyMessages.SENSITIVE_LOCKED_ACTION)
+                    return@permissionRow
+                }
+                if (!notices && Build.VERSION.SDK_INT >= 33) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 22)
+                } else {
+                    safeStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }
+            }
+        )
+
+        addDivider(Space.MD)
+
+        addView(
+            permissionRow(
+                title = "باتری و اجرا در پس‌زمینه",
+                subtitle = if (battery) "بدون محدودیت بهینه‌سازی باتری اندروید" else "برای جلوگیری از بسته شدن توسط سیستم تنظیم کن.",
+                ok = battery,
+                buttonTitle = if (battery) "تنظیمات پایداری" else "تنظیمات باتری"
+            ) {
+                batterySettings(sensitiveBlocked)
+            }
+        )
     }
 }
 
-private fun MainActivity.batterySettings() {
+private fun MainActivity.batterySettings(sensitiveBlocked: Boolean) {
     val pm = getSystemService(PowerManager::class.java)
     val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
     val alarm = getSystemService(AlarmManager::class.java)
@@ -45,7 +145,8 @@ private fun MainActivity.batterySettings() {
     val isXiaomi = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) ||
         Build.BRAND.equals("POCO", ignoreCase = true) ||
         Build.BRAND.equals("Redmi", ignoreCase = true)
-    if (!ignoringBattery) {
+
+    if (!ignoringBattery && !sensitiveBlocked) {
         val openedDirect = runCatching {
             startActivity(
                 Intent(
@@ -57,7 +158,11 @@ private fun MainActivity.batterySettings() {
         }.getOrDefault(false)
         if (openedDirect && !isXiaomi && !exactAlarmMissing) return
     }
+
     val steps = ArrayList<String>()
+    if (sensitiveBlocked) {
+        steps.add("توجه: اکنون محافظت حساس فعال است؛ بازکردن تنظیمات سیستم و شروع خودکار تا پایان محافظت حساس بسته است.")
+    }
     if (!ignoringBattery) {
         steps.add("۱. بهینه‌سازی باتری اندروید را برای هایپر فوکوس غیرفعال کن.")
     }
@@ -72,22 +177,26 @@ private fun MainActivity.batterySettings() {
     } else if (steps.isEmpty()) {
         steps.add("• بهینه‌سازی باتری برای هایپر فوکوس غیرفعال است. در صورت نیاز، می‌توانی تنظیمات برنامه را بررسی کنی.")
     }
+
     val builder = dialog()
         .setTitle("تنظیمات پایداری و باتری")
         .setMessage(steps.joinToString("\n\n"))
         .setNegativeButton("بستن", null)
-        .setPositiveButton(if (isXiaomi) "باز کردن شروع خودکار" else "اطلاعات برنامه") { _, _ ->
+
+    if (!sensitiveBlocked) {
+        builder.setPositiveButton(if (isXiaomi) "باز کردن شروع خودکار" else "اطلاعات برنامه") { _, _ ->
             if (isXiaomi) openHyperOsAutostart() else appInfo()
         }
-    if (exactAlarmMissing && Build.VERSION.SDK_INT >= 31) {
-        builder.setNeutralButton("اجازه زنگ دقیق") { _, _ ->
-            runCatching {
-                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-            }.onFailure { appInfo() }
-        }
-    } else if (isXiaomi) {
-        builder.setNeutralButton("صرفه‌جویی باتری") { _, _ ->
-            openHyperOsBatterySaver()
+        if (exactAlarmMissing && Build.VERSION.SDK_INT >= 31) {
+            builder.setNeutralButton("اجازه زنگ دقیق") { _, _ ->
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                }.onFailure { appInfo() }
+            }
+        } else if (isXiaomi) {
+            builder.setNeutralButton("صرفه‌جویی باتری") { _, _ ->
+                openHyperOsBatterySaver()
+            }
         }
     }
     builder.show()

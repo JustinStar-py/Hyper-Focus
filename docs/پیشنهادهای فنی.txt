@@ -1,0 +1,302 @@
+پیشنهادهای فنی برای هایپر فوکوس (نسخه 0.3.7-beta)
+تاریخ بررسی: ۲۴ آذر ۱۴۰۵ (2026-12-14)
+روش: کل کد Kotlin، مانیفست، فایل CI، تست‌ها و مستندات خوانده شد. هیچ چیزی build یا روی گوشی اجرا نشد.
+مواردی که با «[نیاز به تأیید روی گوشی]» علامت خورده‌اند، از روی کد استنتاج شده‌اند و باید روی دستگاه واقعی چک شوند.
+
+======================================================================
+خلاصه
+======================================================================
+- منطق اصلی (PlanEngine، Loosening، DelayDeadline، OneShotTimer) سنجیده نوشته شده است:
+  از ساعت monotonic استفاده می‌کند، در حالت شک سخت‌گیر (fail-closed) است،
+  ذخیره را اتمی انجام می‌دهد و درخواست‌های شل‌کردن را به‌صورت «عملیات» نگه می‌دارد.
+- تعداد داده‌ها کم است (چند طرح × ۹ روز). پس الگوریتم «سریع‌تر» سود محسوسی ندارد.
+  بهبود واقعی در این چهار جاست:
+    ۱) چند باگ مشخص که باید اول درست شوند (بخش الف)
+    ۲) هم‌زمانی و تأخیر در مسیر حساس باز شدن قفل (بخش ب)
+    ۳) ساختار سرویس دسترسی‌پذیری و تست‌پذیری (بخش ج)
+    ۴) چند الگوریتم که «دقت» را بالا می‌برند، نه سرعت را (بخش د)
+- بزرگ‌ترین ریسک فرایندی: سربرگ بیشتر فایل‌ها می‌گوید «UNCOMPILED and UNTESTED / reconstructed from LMArena».
+  قبل از هر بهبودی باید build و تست‌ها سبز شوند.
+
+ترتیب پیشنهادی کار:
+  الف (باگ‌ها) ← ز۱ (CI سبز) ← ب۱ (حذف قفل از main thread) ← ج۱ (state machine) ← د۱ و د۲ (بازه‌های هفتگی و تست oracle) ← بقیه
+
+======================================================================
+الف) باگ‌ها و ناسازگاری‌های مشخص (اولویت خیلی بالا)
+======================================================================
+
+الف۱. کرش صفحهٔ اصلی وقتی ساعت مشکوک است
+  محل: HomeScreen.kt خط 77
+    clock(s.occurrences.first { it.plan.id == p.id }.end)
+  مشکل: canEditPlan وقتی tamperLocked باشد برای همهٔ طرح‌ها false می‌شود (tamperLocked = clockSuspect و master روشن).
+        یک طرحِ خاموش (OFF) در occurrences هیچ رکوردی ندارد.
+        در این حالت first{} خطای NoSuchElementException می‌دهد و render کرش می‌کند.
+        یعنی بعد از تغییر ساعت، برنامه دیگر باز نمی‌شود.
+  راه‌حل: از firstOrNull استفاده شود و متن بر اساس دلیل قفل نوشته شود:
+        tamperLocked ← «ساعت مشکوک»، timerActive ← «تایمر»، بقیه ← «تا پایان طرح».
+        بهتر است تابعی مثل ProtectionSnapshot.editLockReason(planId) دلیل را یکجا برگرداند.
+
+الف۲. درخواست مجوز در زمان محافظت حساس، کاربر را به خانه می‌فرستد و گوشی قفل می‌شود  [نیاز به تأیید روی گوشی]
+  محل: PlanEngine.kt خط 216 (com.android.permissioncontroller در SENSITIVE_BLOCKED_PACKAGES)
+        FocusScreen.kt خط 77 (درخواست SEND_SMS)
+        SettingsScreen.kt خط 39 (READ_CONTACTS)
+        PermissionsScreen.kt خط 33 (POST_NOTIFICATIONS)
+        همچنین درخواست نقش Call Screening از طریق RoleManager.
+  مشکل: پنجرهٔ درخواست مجوز را permissioncontroller نشان می‌دهد.
+        وقتی تایمر یا طرح سخت‌گیر فعال است، دکمهٔ «ارسال پیامک» در صفحهٔ تمرکز ← پنجرهٔ مجوز ← GO_HOME و LOCK.
+        یعنی ویژگی «پیامک ضروری» دقیقاً همان وقتی که لازم است کار نمی‌کند.
+  نکتهٔ جانبی: روی گوشی‌های GMS اسم پکیج com.google.android.permissioncontroller است و در فهرست نیست،
+        پس رفتار بین دستگاه‌ها یکسان نیست.
+  راه‌حل‌ها (یکی یا ترکیبی):
+    - برای پیامک، Intent(ACTION_SENDTO, "smsto:") به برنامهٔ پیش‌فرض پیامک فرستاده شود (که خودش exempt است)
+      و مجوز SEND_SMS کلاً حذف شود. این سطح حمله و ریسک سیاست Play را هم کم می‌کند.
+    - اگر permissioncontroller باید بسته بماند: وقتی آخرین برنامهٔ واقعی خودِ هایپر فوکوس بوده
+      (lastRealAppPackage == packageName) و کمتر از چند ثانیه گذشته، استثنا شود (تأیید بر اساس caller).
+    - همهٔ مجوزها قبل از روشن شدن محافظت گرفته شوند و UI در زمان قفل، دکمهٔ درخواست مجوز نشان ندهد.
+
+الف۳. صفحهٔ «شروع خودکار» شیائومی در زمان محافظت بسته است
+  محل: PermissionsScreen.kt خط 100 (باز کردن com.miui.securitycenter)
+        PlanEngine.kt خط 214 (همین پکیج در فهرست حساس)
+  مشکل: دکمهٔ «باز کردن شروع خودکار» در زمان محافظت حساس، کاربر را به خانه می‌فرستد و گوشی قفل می‌شود.
+  راه‌حل: وقتی sensitiveProtectionActive است، این دکمه در UI غیرفعال شود و دلیلش نوشته شود.
+        یا مثل الف۲، وقتی caller خود برنامه است استثنا شود.
+
+الف۴. UI تغییرهای سخت‌گیرانه را هم قفل می‌کند (با هسته ناسازگار است)
+  محل: SettingsScreen.kt خط 14 (editable = s.canDisableMaster)
+        HomeScreen.kt خط 64 (editable = s.canEditPlan)
+  مشکل: PolicyCoordinator تغییرهای سخت‌گیرانه (روشن کردن رد تماس یا بی‌صدا کردن پیام‌ها، بزرگ‌تر کردن ساعت قفل)
+        را همیشه فوری قبول می‌کند. درخواست شل‌کردن را هم وسط اجرای طرح ثبت می‌کند (canFileLoosening = !tamperLocked).
+        اما UI در هر پنجرهٔ قفل، سوییچ‌ها و دکمهٔ «ویرایش طرح» را غیرفعال می‌کند.
+        نتیجه: کاربر نه می‌تواند سخت‌تر کند و نه درخواست ثبت کند. این خلاف تصمیم محصول است و در توضیحات خود کد هم آمده.
+  راه‌حل: UI فقط با tamperLocked قفل شود. تصمیم «فوری» یا «درخواست» را coordinator بگیرد
+        (ChangeOutcome که الان هست) و UI فقط نتیجه را نشان دهد.
+
+الف۵. متن‌های قدیمی و نادرست در UI
+  - SettingsScreen.kt خط 70: نسخه به‌صورت ثابت «۰٫۳٫۵ بتا» نوشته شده، در حالی که versionName برابر 0.3.7-beta است.
+    باید از packageManager.getPackageInfo(packageName, 0).versionName خوانده شود.
+  - SettingsScreen.kt خط 29: «تنظیمات سیستم و حذف برنامه آزاد می‌مانند» دیگر درست نیست،
+    چون ساعت‌های قفل محافظت حساس را روشن می‌کنند.
+  - SettingsScreen.kt خط 18 و HomeScreen.kt خط 123: دلیل قفل ناقص است
+    (ساعت قفل، گارد ساعت قفل و ساعت مشکوک گفته نمی‌شوند).
+  - docs/TEST_MATRIX.md و README هنوز برای نسخهٔ 0.3.5 هستند.
+
+الف۶. احتمال کرش در FocusForegroundService  [نیاز به تأیید روی گوشی]
+  محل: FocusForegroundService.kt خطوط 38 تا 41 و 58
+  مشکل: sync() متد startForegroundService را صدا می‌زند. اما اگر تا رسیدن به onStartCommand مرز رد شده باشد
+        (running=false) یا استثنایی رخ دهد، سرویس بدون startForeground با stopSelf بسته می‌شود.
+        این الگوی شناخته‌شدهٔ خطای «startForegroundService() did not then call startForeground()» است.
+  راه‌حل: همیشه اول startForeground با یک نوتیفیکیشن صدا زده شود و بعد در صورت نیاز
+        stopForeground(STOP_FOREGROUND_REMOVE) و stopSelf.
+
+======================================================================
+ب) هم‌زمانی و تأخیر (مسیر حساس باز شدن قفل)
+======================================================================
+
+ب۱. هیچ قفل یا I/O روی main thread نباشد
+  محل: FocusAccessibilityService.refresh() خط 446، MainActivity (tick و render و navigateBack)،
+        FocusCallScreeningService خط 12. همهٔ این‌ها controller.snapshot() را روی main thread صدا می‌زنند.
+        PolicyCoordinator.snapshot (خط 134) و reconcile (خط 277) هر دو @Synchronized روی یک monitor هستند.
+        reconcile روی policyExecutor با commit() همزمان روی دیسک می‌نویسد (fsync).
+        clockSuspect هم گاهی روی همان thread عمل commitEdit انجام می‌دهد (GuardStore.kt خطوط 164 تا 187).
+  اثر: اگر کاربر درست هنگام reconcile (مثلاً alarm یا heartbeat) قفل را باز کند، main thread منتظر دیسک می‌ماند.
+        نتیجه: قفل دیرتر می‌رسد (پنجرهٔ دور زدن)، UI تکه‌تکه می‌شود و احتمال ANR در call screening وجود دارد.
+  راه‌حل:
+    - یک شیء تغییرناپذیر PolicyState(plans, settings, pending, timer, clockVerdict) داخل یک AtomicReference.
+    - همهٔ نوشتن‌ها فقط روی policyExecutor (single-writer) انجام شود. بعد از commit، state جدید publish شود.
+    - main thread فقط state را بخواند و evaluate را با زمان فعلی اجرا کند. بدون lock و بدون SharedPreferences.
+    - به‌عنوان جایزه، مشکل «پاره شدن state» هم حل می‌شود. الان plans، settings و pending سه فیلد volatile جدا هستند
+      و GuardStore.clockSuspect (خط 176) آن‌ها را جدا جدا می‌خواند.
+
+ب۲. تأخیر رویدادهای دسترسی‌پذیری
+  محل: res/xml/focus_accessibility.xml، notificationTimeout="75"
+  مشکل: سیستم رویدادها را تا ۷۵ میلی‌ثانیه نگه می‌دارد. رویداد TYPE_WINDOW_STATE_CHANGED کم‌تکرار است و این تأخیر لازم نیست.
+  راه‌حل: مقدار 0 گذاشته شود (یا حداکثر 20) و تأخیر wake تا LOCK با لاگ‌های sinceWakeMs مقایسه شود.
+
+ب۳. به‌جای polling، از رویداد استفاده شود
+  - callCheck هر ۲ ثانیه وضعیت تماس را چک می‌کند (FocusAccessibilityService.kt خط 459).
+    روی API 31 به بالا AudioManager.addOnModeChangedListener همین را با رویداد می‌دهد. polling فقط برای API 29 و 30 بماند.
+  - کش exemptions با TTL سی‌ثانیه‌ای کار می‌کند (EXEMPTION_CACHE_MS).
+    بهتر است با ACTION_PACKAGE_ADDED/REMOVED/REPLACED و تغییر نقش‌های پیش‌فرض (dialer/SMS) بی‌اعتبار شود.
+
+ب۴. لاگ‌ها
+  Log.d و Log.i که اسم پکیج برنامه‌ها را دارند در release هم می‌مانند.
+  با R8 و -assumenosideeffects class android.util.Log { d(...); v(...); } حذف شوند (بخش ز۳ را ببینید).
+
+======================================================================
+ج) ساختار و طراحی
+======================================================================
+
+ج۱. تبدیل FocusAccessibilityService به state machine خالص (مهم‌ترین بهبود ساختاری)
+  وضعیت فعلی: حدود ۶۶۰ خط با متغیرهای پراکنده
+    (wakeRelockPending، wakeAnchorElapsed، wakeTriggerSource، lockRetryCount، sensitiveAttempts،
+     lastLockAttempt، boundaryAt، overlay). حتی خودِ Handler.hasCallbacks هم به‌عنوان «وضعیت» استفاده می‌شود
+     (sensitiveSequenceActive).
+  پیشنهاد:
+    data class GuardState(...)   // همهٔ این فیلدها در یک جا
+    sealed interface Event { WindowChanged, ScreenOn, ScreenOff, UserPresent, Tick(id), CallModeChanged, PolicyChanged }
+    sealed interface Effect { ShowOverlay(until), RemoveOverlay, GoHome, Lock, Schedule(id, ms), Cancel(id), Log(...) }
+    fun reduce(s: GuardState, e: Event, policy: ProtectionSnapshot, now: Long): Pair<GuardState, List<Effect>>
+  سرویس فقط رویدادها را به reduce می‌دهد و Effectها را اجرا می‌کند.
+  فایده‌ها:
+    - کل منطق قفل مجدد با JUnit سادهٔ JVM و بدون Robolectric قابل تست می‌شود.
+    - لاگ واقعی POCO (دنبالهٔ رویدادها با زمان) را می‌شود replay کرد و باگ را دقیقاً بازسازی کرد.
+    - قانون «اول حساس بودن چک شود، استثنا هرگز آن را لغو نکند» در یک تابع خالص با تست اثبات می‌شود.
+
+ج۲. یک منبع واحد برای «دلیل قفل»
+  متن دلیل قفل الان در HomeScreen، SettingsScreen و PlanEditorScreen جدا جدا ساخته می‌شود و از هم عقب افتاده است (الف۵).
+  بهتر است یک enum LockReason { TIMER, PLAN_ACTIVE(until), GUARD(until), LOCK_HOURS, LOCK_HOURS_GUARD, TAMPER }
+  در ProtectionSnapshot باشد و همهٔ صفحه‌ها از همان استفاده کنند.
+
+ج۳. ثابت‌های رشته‌ای تکراری
+  MSG_PENDING_EXISTS (PolicyCoordinator) و PENDING_PLAN_MESSAGE (PlanEditorScreen) و متن داخل PlanRepository
+  سه نسخه از یک جمله‌اند. باید در یک جا (یا strings.xml) باشند.
+
+ج۴. نوتیفیکیشن‌ها و PendingIntentها
+  ساخت PendingIntent و notify در GuardHeartbeat و FocusForegroundService تکرار شده است.
+  یک Notifier کوچک با ID و request code ثابت در یک جا، احتمال تداخل ID را از بین می‌برد.
+
+======================================================================
+د) الگوریتم‌ها (بهبود دقت)
+======================================================================
+
+د۱. مقایسهٔ پوشش با «بازه‌های هفتگی» به‌جای مقایسهٔ جداگانهٔ روز و ساعت
+  محل: PlanEngine.kt، Loosening.windowCovers و planCovers (خطوط 307 تا 324)
+  مشکل: روزها جدا (containsAll) و پنجرهٔ ساعتی جدا (با یک لنگر روز) مقایسه می‌شوند.
+        پس بعضی تغییرهایی که واقعاً سخت‌تر هستند «شل‌کردن» حساب می‌شوند و کاربر بی‌دلیل ۶ ساعت منتظر می‌ماند.
+        مثال: طرحی که از شب قبل شروع می‌شود و طرح قبلی را کامل می‌پوشاند.
+        یا جابه‌جایی روزها همراه با بازه‌ای که از نیمه‌شب رد می‌شود.
+  الگوریتم:
+    1) هر طرح به فهرست بازه‌های نیمه‌باز [start, end) روی دایرهٔ هفته (۰ تا ۱۰۰۸۰ دقیقه) تبدیل شود.
+       بازه‌ای که از نیمه‌شب شنبه به یکشنبه رد می‌شود، به دو تکه شکسته شود.
+    2) بازه‌ها مرتب و ادغام شوند (sweep-line، با O(n log n)).
+    3) شمول A ⊆ B با پیمایش دو اشاره‌گر (O(n+m)) چک شود.
+  گسترش مهم (اجتماع طرح‌ها):
+    «شل‌کردن» = اجتماع پوشش همهٔ طرح‌های strict قدیم ⊄ اجتماع پوشش طرح‌های strict جدید.
+    الان حذف طرح A حتی وقتی طرح B کاملاً پوشاندش، شل‌کردن حساب می‌شود.
+    برای گارد هم همین کار با بازه‌های [start-guard, start) انجام شود. برای APP_LOCK هم به ازای هر پکیج.
+  همین ابزار پایه، release()، nextBoundary و preview را هم ساده و یکدست می‌کند.
+
+د۲. تست با oracle به روش brute-force و تست تصادفی (property-based)
+  برای Loosening و PlanEngine:
+    - oracle: برای هر دقیقهٔ هفته (۱۰۰۸۰ نقطه) بپرس «آیا طرح قدیم فعال است و جدید نه؟». کند است ولی بدیهی و درست.
+    - هزاران جفت طرح تصادفی (ساعت‌های عبوری از نیمه‌شب، روزهای مختلف، گارد صفر تا ۱۲۰) ساخته شود
+      و نتیجهٔ planCovers یا تابع جدید د۱ با oracle مقایسه شود.
+    - ویژگی‌هایی که باید همیشه برقرار باشند:
+        * applySettingsOp هرگز فیلدی را که بعد از ثبت درخواست سخت‌تر شده، شل نکند.
+        * nextBoundary > now و هیچ تغییر وضعیتی بین now و nextBoundary رخ ندهد
+          (با evaluate در چند نقطهٔ تصادفی بین این دو چک شود).
+        * release(pkg) ≥ پایان هر occurrence فعالی که pkg را می‌پوشاند.
+  این کار بدون کتابخانه هم شدنی است (java.util.Random با seed ثابت). jqwik یا kotest هم فقط testImplementation هستند.
+
+د۳. تأخیرهای تطبیقی به‌جای عددهای حدسی
+  محل: FocusAccessibilityService.kt خطوط 656 تا 663
+    (HOME_TO_LOCK_DELAY_MS=300 که در خود کد «حدس» نوشته شده، LOCK_RETRY_DELAY_MS=285، MAX_LOCK_RETRIES=3)
+  پیشنهاد:
+    - تا جای ممکن تأیید بر اساس رویداد باشد: بعد از HOME منتظر رویداد پنجرهٔ launcher بمان و بعد LOCK بفرست.
+      تایمر فقط سقف زمانی (timeout) باشد.
+    - تأخیر واقعی (از ارسال تا ACTION_SCREEN_OFF) اندازه‌گیری شود و میانگین متحرک (EWMA، مثلاً α=0.2)
+      یا صدک ۹۵ روی دیسک ذخیره شود. تأخیر retry برابر p95 + حاشیه باشد.
+      این‌طوری هر گوشی خودش تنظیم می‌شود.
+
+د۴. زمان قابل‌اعتماد (بستن ریسکی که خود کد پذیرفته)
+  محل: توضیح DelayDeadline و OneShotTimer («جلو بردن تاریخ و بعد ری‌استارت»)
+  پیشنهاد: روی API 33 به بالا، SystemClock.currentNetworkTimeClock() (یا GNSS) به‌عنوان معیار سوم استفاده شود.
+        اگر زمان شبکه در دسترس بود و با wall بیش از حد مجاز فاصله داشت، ساعت مشکوک است. اگر نبود، رفتار فعلی بماند.
+  بعد از آن، منطق offset/hold_until در GuardStore.clockSuspect ساده‌تر می‌شود.
+  (در SECURITY.md نوشته «No online time source is used». این فقط یک خواندن محلی از سیستم است و ترافیک شبکه ندارد.
+   متن مستند هم باید به‌روز شود.)
+
+د۵. جست‌وجوی فارسی در انتخاب برنامه
+  محل: AppPickerScreen.kt خطوط 52 تا 58 (contains با ignoreCase)
+  پیشنهاد: هم متن جست‌وجو و هم برچسب برنامه نرمال‌سازی شوند:
+    ي←ی، ك←ک، ة←ه، حذف نیم‌فاصله (U+200C) و اعراب، و تبدیل ارقام فارسی و عربی به لاتین.
+  اختیاری: تطبیق زیررشته‌ای مثل fzf، یا فاصلهٔ ویرایشی برای غلط تایپی.
+  نسخهٔ نرمال‌شدهٔ هر برچسب یک بار حساب و کش شود.
+
+د۶. «تماس تکراری» برای رد تماس (الگوی Do Not Disturb خود اندروید)
+  محل: FocusCallScreeningService
+  پیشنهاد: اگر همان شماره در کمتر از ۳ دقیقه دوباره زنگ زد، اجازه داده شود (برای موارد اضطراری واقعی).
+        پیاده‌سازی: یک نقشهٔ کوچک (hash شمارهٔ تماس ← زمان elapsed) در حافظه با پاک‌سازی بازه‌های قدیمی.
+  (این یک تصمیم محصولی است. اگر سخت‌گیری کامل می‌خواهی، اضافه نکن.)
+
+======================================================================
+هـ) راه‌های دور زدن که هنوز باز هستند  [نیاز به تأیید روی گوشی]
+======================================================================
+هـ۱. پنجرهٔ شناور، تصویر در تصویر (PiP) و تقسیم صفحه: HyperOS پنجرهٔ شناور دارد.
+     تشخیص فقط بر اساس «آخرین رویداد TYPE_WINDOW_STATE_CHANGED» است.
+     اگر برنامهٔ مسدود در پنجرهٔ شناور یا PiP باشد و صفحهٔ اصلی launcher باشد، در حالت غیرسخت‌گیر decision برابر NORMAL می‌شود.
+     راه‌حل: با flagRetrieveInteractiveWindows و getWindows() همهٔ پنجره‌ها چک شوند.
+     این کار canRetrieveWindowContent=true لازم دارد، که بده‌بستان حریم خصوصی است و باید در SECURITY.md صادقانه نوشته شود.
+     راه جایگزین: UsageStatsManager (مجوز PACKAGE_USAGE_STATS) به‌عنوان منبع دوم برای تأیید برنامهٔ جلوی صفحه.
+هـ۲. میانبر دسترسی‌پذیری (نگه داشتن دو کلید صدا) سرویس را خاموش می‌کند و از Settings رد نمی‌شود.
+     بدون Device Owner بستنی نیست. باید صادقانه مستند و در heartbeat سریع‌تر تشخیص داده شود.
+     می‌شود Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES را با ContentObserver پایید
+     تا در لحظه نوتیفیکیشن داده شود، نه بعد از ۱۵ تا ۳۰ دقیقه.
+هـ۳. فهرست پکیج‌های حساس ثابت و حدسی است.
+     پیشنهاد: پکیج تنظیمات با resolveActivity(ACTION_SETTINGS)، نصب‌کننده با resolveActivity(ACTION_INSTALL_PACKAGE / ACTION_DELETE)
+     و permission controller به‌صورت پویا پیدا و به فهرست ثابت اضافه شوند. این کار تفاوت OEMها را پوشش می‌دهد.
+هـ۴. استفاده از setAlarmClock (PolicyScheduler.kt خط 83) باعث می‌شود ساعت قفل به‌عنوان «زنگ بعدی» در status bar،
+     صفحهٔ قفل و ویجت‌ها دیده شود. این بده‌بستان دقت در برابر تجربهٔ کاربر است.
+     گزینهٔ دیگر setExactAndAllowWhileIdle با SCHEDULE_EXACT_ALARM است (که الان هم گرفته می‌شود).
+
+======================================================================
+و) کارایی UI
+======================================================================
+و۱. AppPickerScreen.kt خط 39: getApplicationIcon در getView روی UI thread اجرا می‌شود
+     (IPC و decode تصویر برای هر ردیف در هر اسکرول).
+     راه‌حل: LruCache<String, Drawable> و بارگذاری آیکون روی executor، همراه با الگوی ViewHolder.
+     appNames در PlanEditorScreen هم برچسب‌ها را روی UI thread می‌گیرد.
+و۲. render() کل درخت View را با هر tick یا مرز از نو می‌سازد.
+     با تعداد کم طرح مشکلی نیست، اما در TEST_MATRIX «hundreds of plans» آمده.
+     در آن صورت RecyclerView (بدون وابستگی: ListView با adapter) یا به‌روزرسانی فقط کارت‌های تغییرکرده بهتر است.
+و۳. String.fa() با map و joinToString برای هر کاراکتر یک شیء می‌سازد.
+     با StringBuilder یا CharArray ساده‌تر و ارزان‌تر است (ریز، اما در render زیاد صدا زده می‌شود).
+
+======================================================================
+ز) ساخت، تست و انتشار
+======================================================================
+ز۱. CI (night-guard-build.yml):
+    - مرحلهٔ «Build release APK» بدون secretها (در forkها یا شاخه‌های بی‌کلید) شکست می‌خورد و کل workflow قرمز می‌شود.
+      این مرحله فقط وقتی اجرا شود که secret تعریف شده باشد (با بررسی env در اسکریپت، یا if روی متغیر env).
+    - Gradle wrapper (gradle-wrapper.jar و gradlew) در ریپو نیست و CI از gradle نصب‌شده استفاده می‌کند.
+      wrapper برای تکرارپذیری اضافه شود.
+    - مرحلهٔ :app:lintDebug اضافه شود (lint داخلی اندروید است و وابستگی جدید ندارد).
+      warningهای Kotlin هم با allWarningsAsErrors در CI سخت‌گیر شوند.
+ز۲. تست‌ها:
+    - پوشش فعلی: PlanEngine، مهاجرت، StrictMode و Navigation.
+    - کم است: Loosening (د۲)، PlanRepository.applyDue و commit، DelayDeadline بعد از ری‌استارت و ساعت مشکوک،
+      reducer سرویس (ج۱)، و سناریوی کرش الف۱.
+    - تست کرش الف۱: clockSuspect=true، master روشن و یک طرح خاموش، سپس render.
+ز۳. انتشار:
+    - build.gradle.kts خط 56: isMinifyEnabled=false. روشن کردن R8 و shrinkResources حجم را کم می‌کند،
+      دستکاری را کمی سخت‌تر می‌کند و لاگ‌های debug را حذف می‌کند (ب۴).
+      قوانین keep برای سرویس‌ها و receiverها از مانیفست خودکار اعمال می‌شوند.
+    - آیکون نوتیفیکیشن ic_stat_moon فقط در xxxhdpi هست. نسخهٔ vector (drawable XML) بهتر است.
+ز۴. ذخیره‌سازی:
+    - JSON دستی در SharedPreferences الان درست کار می‌کند (encode، سپس decode، سپس verify).
+    - برای مقاوم‌تر شدن بدون وابستگی: android.util.AtomicFile با شمارهٔ نسخهٔ schema و CRC32.
+      این‌طوری خرابی فایل صریحاً تشخیص داده می‌شود، نه از روی شکست parse.
+    - recordError فقط آخرین خطا را نگه می‌دارد.
+      یک ring buffer کوچک (مثلاً ۵۰ رویداد: زمان، منبع، نوع) در یک فایل، عیب‌یابی روی POCO را خیلی ساده‌تر می‌کند.
+      می‌شود در صفحهٔ تنظیمات دکمهٔ «کپی گزارش عیب‌یابی» گذاشت.
+
+======================================================================
+جدول اولویت
+======================================================================
+مورد                                    | اثر          | هزینه
+----------------------------------------|--------------|--------
+الف۱ کرش صفحهٔ اصلی                     | خیلی زیاد    | خیلی کم
+الف۲ مجوز در زمان قفل / SEND_SMS        | زیاد         | کم
+الف۳ تا الف۵ ناسازگاری UI و متن‌ها      | متوسط        | کم
+الف۶ ترتیب startForeground              | متوسط        | خیلی کم
+ز۱ CI سبز و wrapper و lint              | زیاد         | کم
+ب۱ state تغییرناپذیر و بدون lock        | زیاد         | متوسط
+ب۲ notificationTimeout=0                | متوسط        | خیلی کم
+ج۱ reducer سرویس                        | زیاد         | متوسط تا زیاد
+د۱ و د۲ بازه‌های هفتگی و oracle         | زیاد (دقت)   | متوسط
+د۳ تأخیر تطبیقی                         | متوسط        | متوسط
+د۴ زمان شبکه                            | متوسط        | کم
+هـ۱ پنجرهٔ شناور و PiP                  | زیاد (امنیت) | متوسط، با بده‌بستان حریم خصوصی
+و۱ کش آیکون‌ها                          | کم تا متوسط  | کم
+د۵ جست‌وجوی فارسی                       | کم           | کم
+ز۳ و ز۴ R8، AtomicFile، ring buffer     | متوسط        | کم تا متوسط

@@ -1,31 +1,14 @@
-// Sonnet 5.5 — Hyper Focus 0.3.7 batch 1 (engine core), 2026-12-14 ~15:07 Tehran.
-// Reconstructed from the LMArena page text; line breaks rebuilt from flattened
-// code text (content verbatim). UNCOMPILED and UNTESTED.
-// See OneShotTimer-037-batch1.kt in this directory for the full batch-1 notes.
-// This file: PlanRepository.kt — constructor never throws (loadProblem reports
-// what failed; empty list + loadProblem = fail-open, MUST be wired to the
-// heartbeat notification), lenient per-plan decode (broken plan skipped +
-// counted, old strict plans raised to guard 30), backup restore from
-// plans_json_backup, single atomic commit for plans+settings+pending,
-// requestPlanChange / requestSettingsChange / cancelPending / applyDue for the
-// 6-hour delayed loosening changes (operations with base state; stale ones
-// dropped). Migration no longer creates a «خواب شبانه» plan from theme_mode /
-// last_wall / test_lock_end_sec alone.
-// FEREYDOUN'S VERIFICATION: save(List<Plan>) and save(ProtectionSettings)
-// signatures unchanged; plans/settings properties unchanged; GuardStore still
-// constructs PlanRepository(prefs). commit() calls encode() which runs
-// requireSavable() on every plan (so a strict plan with guard < 30 can never
-// be persisted — it throws first). applyDue validates targets with
-// requireSavable() before applying. readSettings uses the same 0.3.6 keys.
-// NOTE: loadProblem is a NEW field — nothing reads it yet; the heartbeat
-// notification wiring is for the coordinator/batch-2 work (or Codex at apply
-// time).
 package ir.night.guard
 
 import android.content.SharedPreferences
+import android.util.AtomicFile
+import java.io.File
+import java.nio.charset.StandardCharsets
 import java.time.DayOfWeek
 import java.time.LocalTime
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.CRC32
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,6 +16,10 @@ private const val KEY_SCHEMA = "schema_version"
 private const val KEY_PLANS = "plans_json"
 private const val KEY_PLANS_BACKUP = "plans_json_backup"
 private const val KEY_PENDING = "pending_json"
+private const val KEY_ALLOW_REPEATED_CALLS = "allow_repeated_calls"
+private const val STATE_FILE_NAME = "policy_state.json"
+private const val STATE_BACKUP_NAME = "policy_state.backup.json"
+private const val ENVELOPE_SCHEMA_VERSION = 2
 
 // ------------------------------------------------------------------ JSON
 
@@ -58,7 +45,7 @@ private fun planFromJson(o: JSONObject): Plan {
         strict = o.getBoolean("strict"),
         guardMinutes = o.getInt("guard"),
         packages = List(apps.length()) { apps.getString(it) }.toSet(),
-        muteMessages = o.optBoolean("mute", true)   // plans saved before 0.3.7 default to on
+        muteMessages = o.optBoolean("mute", true)
     )
 }
 
@@ -95,11 +82,22 @@ internal fun decodeAll(raw: String): DecodedPlans {
 private fun ProtectionSettings.toJson(): JSONObject = JSONObject()
     .put("master", masterEnabled).put("hs", lockHoursStart.toString()).put("he", lockHoursEnd.toString())
     .put("reject", rejectCalls).put("mute", muteMessages)
+    .put("repeatCalls", allowRepeatedCalls)
 
-private fun settingsFromJson(o: JSONObject) = ProtectionSettings(
-    o.getBoolean("master"), LocalTime.parse(o.getString("hs")), LocalTime.parse(o.getString("he")),
-    o.getBoolean("reject"), o.getBoolean("mute")
-)
+private fun settingsFromJson(o: JSONObject): ProtectionSettings {
+    val d = ProtectionSettings()
+    var start = LocalTime.parse(o.getString("hs"))
+    var end = LocalTime.parse(o.getString("he"))
+    if (start == end) { start = d.lockHoursStart; end = d.lockHoursEnd }
+    return ProtectionSettings(
+        masterEnabled = o.getBoolean("master"),
+        lockHoursStart = start,
+        lockHoursEnd = end,
+        rejectCalls = o.getBoolean("reject"),
+        muteMessages = o.getBoolean("mute"),
+        allowRepeatedCalls = o.optBoolean("repeatCalls", false)
+    )
+}
 
 private fun DelayDeadline.toJson(): JSONObject = JSONObject()
     .put("dueWall", dueWall).put("dueElapsed", dueElapsed).put("createdElapsed", createdElapsed)
@@ -128,16 +126,93 @@ private fun decodePending(raw: String): List<PendingChange> {
             val id = o.getString("id")
             val deadline = deadlineFromJson(o.getJSONObject("deadline"))
             when (o.getString("kind")) {
-                "plan" -> PendingChange.OfPlan(id, deadline, planFromJson(o.getJSONObject("base")),
-                    o.optJSONObject("target")?.let { planFromJson(it) })
-                "settings" -> PendingChange.OfSettings(id, deadline,
-                    settingsFromJson(o.getJSONObject("base")), settingsFromJson(o.getJSONObject("target")))
+                "plan" -> PendingChange.OfPlan(
+                    id, deadline, planFromJson(o.getJSONObject("base")),
+                    o.optJSONObject("target")?.let { planFromJson(it) }
+                )
+                "settings" -> PendingChange.OfSettings(
+                    id, deadline,
+                    settingsFromJson(o.getJSONObject("base")), settingsFromJson(o.getJSONObject("target"))
+                )
                 else -> null
             }
         }.getOrNull()
         if (change != null) out.add(change)
     }
     return out
+}
+
+// ------------------------------------------------------------------ CRC32 AtomicFile envelope
+
+internal object PolicyEnvelope {
+    class DecodedDocument(
+        val plans: List<Plan>,
+        val skippedPlans: Int,
+        val settings: ProtectionSettings,
+        val pending: List<PendingChange>,
+        val settingsOrPendingProblems: List<String>
+    )
+
+    fun crc32Of(payload: String): Long {
+        val crc = CRC32()
+        crc.update(payload.toByteArray(StandardCharsets.UTF_8))
+        return crc.value
+    }
+
+    fun encodeEnvelope(plansRaw: String, settings: ProtectionSettings, pendingRaw: String): ByteArray {
+        val payload = JSONObject()
+            .put("plans", plansRaw)
+            .put("settings", settings.toJson())
+            .put("pending", pendingRaw)
+            .toString()
+        val envelope = JSONObject()
+            .put("schema", ENVELOPE_SCHEMA_VERSION)
+            .put("crc32", crc32Of(payload))
+            .put("payload", payload)
+            .toString()
+        return envelope.toByteArray(StandardCharsets.UTF_8)
+    }
+
+    fun decodeEnvelope(bytes: ByteArray): DecodedDocument {
+        val root = JSONObject(String(bytes, StandardCharsets.UTF_8))
+        val schema = root.getInt("schema")
+        require(schema in 1..ENVELOPE_SCHEMA_VERSION) { "نسخهٔ فایل داده پشتیبانی نمی‌شود ($schema)." }
+        val expectedCrc = root.getLong("crc32")
+        val payloadStr = root.getString("payload")
+        val actualCrc = crc32Of(payloadStr)
+        require(actualCrc == expectedCrc) { "خرابی فایل داده (عدم تطابق CRC32)." }
+
+        val payload = JSONObject(payloadStr)
+        val decodedPlans = decodeAll(payload.getString("plans"))
+        val minorProblems = ArrayList<String>()
+        val settings = runCatching { settingsFromJson(payload.getJSONObject("settings")) }.getOrElse {
+            minorProblems += "تنظیمات ذخیره‌شده خراب بود."
+            ProtectionSettings()
+        }
+        val pending = runCatching { decodePending(payload.optString("pending", "[]")) }.getOrElse {
+            minorProblems += "درخواست‌های در انتظار خوانده نشدند."
+            emptyList()
+        }
+        return DecodedDocument(decodedPlans.plans, decodedPlans.skipped, settings, pending, minorProblems)
+    }
+
+    fun writeAtomic(file: File, bytes: ByteArray) {
+        file.parentFile?.mkdirs()
+        val atomic = AtomicFile(file)
+        val out = atomic.startWrite()
+        try {
+            out.write(bytes)
+            atomic.finishWrite(out)
+        } catch (t: Throwable) {
+            atomic.failWrite(out)
+            throw t
+        }
+    }
+
+    fun readAtomic(file: File): ByteArray? {
+        if (!file.exists()) return null
+        return AtomicFile(file).readFully()
+    }
 }
 
 // ------------------------------------------------------------------ migration
@@ -155,8 +230,12 @@ private object LegacyMigration {
         val strict = prefs.getBoolean("strict_screen_lock", true)
         val plans = buildList {
             if (legacy) add(Plan("legacy-night", "خواب شبانه", strict = strict))
-            if (selected.isNotEmpty()) add(Plan("legacy-apps", "برنامه‌های منتخب قبلی",
-                PlanType.APP_LOCK, enabled = false, packages = selected))
+            if (selected.isNotEmpty()) add(
+                Plan(
+                    "legacy-apps", "برنامه‌های منتخب قبلی",
+                    PlanType.APP_LOCK, enabled = false, packages = selected
+                )
+            )
         }
         val json = encode(plans)
         val verified = decodeAll(json)
@@ -167,7 +246,8 @@ private object LegacyMigration {
         // The one-shot timer keeps its existing monotonic deadline and boot checkpoint.
         for (key in prefs.all.keys) {
             if (key.startsWith("prayer_") || key.startsWith("grace_") ||
-                key in listOf("ever_used", "earliest_reuse", "armed", "selected", "strict_screen_lock")) edit.remove(key)
+                key in listOf("ever_used", "earliest_reuse", "armed", "selected", "strict_screen_lock")
+            ) edit.remove(key)
         }
         check(edit.commit())
     }
@@ -175,23 +255,43 @@ private object LegacyMigration {
 
 // ------------------------------------------------------------------ repository
 
+/**
+ * Immutable point-in-time snapshot of repository data published via [AtomicReference].
+ * Guarantees lock-free, tear-free reads of plans + settings + pending on the main thread.
+ */
+data class RepoState(
+    val plans: List<Plan> = emptyList(),
+    val settings: ProtectionSettings = ProtectionSettings(),
+    val pending: List<PendingChange> = emptyList(),
+    val loadProblem: String? = null,
+    val plansProblem: String? = null
+)
+
 class PendingResult(val applied: List<PendingChange>, val dropped: List<PendingChange>)
 
 /**
  * Never throws from the constructor. If something could not be read, [loadProblem] says what.
  * NOTE: loadProblem != null together with an empty plan list means protection is effectively off.
+ *
+ * Uses [AtomicFile] with CRC32 integrity verification + automatic backup restore when [storageDir]
+ * is provided, while maintaining full backwards compatibility with SharedPreferences.
  */
-class PlanRepository(private val prefs: SharedPreferences) {
-    @Volatile var plans: List<Plan> = emptyList()
-        private set
-    @Volatile var settings: ProtectionSettings = ProtectionSettings()
-        private set
-    @Volatile var pending: List<PendingChange> = emptyList()
-        private set
-    @Volatile var loadProblem: String? = null
-        private set
-    @Volatile var plansProblem: String? = null
-        private set
+class PlanRepository(
+    private val prefs: SharedPreferences,
+    private val storageDir: File? = null
+) {
+    private val stateFile: File? = storageDir?.let { File(it, STATE_FILE_NAME) }
+    private val backupFile: File? = storageDir?.let { File(it, STATE_BACKUP_NAME) }
+
+    private val stateRef = AtomicReference(RepoState())
+
+    fun currentState(): RepoState = stateRef.get()
+
+    val plans: List<Plan> get() = stateRef.get().plans
+    val settings: ProtectionSettings get() = stateRef.get().settings
+    val pending: List<PendingChange> get() = stateRef.get().pending
+    val loadProblem: String? get() = stateRef.get().loadProblem
+    val plansProblem: String? get() = stateRef.get().plansProblem
 
     init { load() }
 
@@ -200,14 +300,86 @@ class PlanRepository(private val prefs: SharedPreferences) {
         val planProblems = ArrayList<String>()   // only what can leave the plan list empty
         runCatching { LegacyMigration.migrate(prefs) }
             .onFailure { planProblems += "مهاجرت دادهٔ قبلی کامل نشد." }
-        plans = readPlans(planProblems)
-        settings = readSettings(problems)
-        pending = readPending(problems)
-        plansProblem = planProblems.takeIf { it.isNotEmpty() }?.joinToString(" ")
-        loadProblem = (planProblems + problems).takeIf { it.isNotEmpty() }?.joinToString(" ")
+
+        val primary = stateFile
+        val backup = backupFile
+        val hasAtomicFiles = (primary != null && primary.exists()) || (backup != null && backup.exists())
+
+        if (hasAtomicFiles) {
+            val loadedDoc = loadFromAtomicFiles(primary, backup, planProblems, problems)
+            if (loadedDoc != null) {
+                if (loadedDoc.skippedPlans > 0) planProblems += "${loadedDoc.skippedPlans} طرح خوانده نشد.".fa()
+                problems.addAll(loadedDoc.settingsOrPendingProblems)
+                publishLoaded(loadedDoc.plans, loadedDoc.settings, loadedDoc.pending, planProblems, problems)
+                return
+            }
+            // Both atomic files were unreadable; fall back to SharedPreferences backup as last resort.
+            val fallbackPlans = readPlansFromPrefs(planProblems)
+            val fallbackSettings = readSettingsFromPrefs(problems)
+            val fallbackPending = readPendingFromPrefs(problems)
+            publishLoaded(fallbackPlans, fallbackSettings, fallbackPending, planProblems, problems)
+            return
+        }
+
+        // Fresh install or first upgrade from SharedPreferences-only version.
+        val loadedPlans = readPlansFromPrefs(planProblems)
+        val loadedSettings = readSettingsFromPrefs(problems)
+        val loadedPending = readPendingFromPrefs(problems)
+        publishLoaded(loadedPlans, loadedSettings, loadedPending, planProblems, problems)
+
+        // Seed the CRC32-protected AtomicFile if we have valid storage and existing schema data.
+        if (primary != null && planProblems.isEmpty() &&
+            (prefs.getInt(KEY_SCHEMA, 0) >= 1 || loadedPlans.isNotEmpty() || loadedSettings != ProtectionSettings())
+        ) {
+            runCatching {
+                val plansRaw = encode(loadedPlans)
+                val pendingRaw = JSONArray(loadedPending.map { it.toJson() }).toString()
+                PolicyEnvelope.writeAtomic(primary, PolicyEnvelope.encodeEnvelope(plansRaw, loadedSettings, pendingRaw))
+            }
+        }
     }
 
-    private fun readPlans(problems: MutableList<String>): List<Plan> {
+    private fun loadFromAtomicFiles(
+        primary: File?,
+        backup: File?,
+        planProblems: MutableList<String>,
+        problems: MutableList<String>
+    ): PolicyEnvelope.DecodedDocument? {
+        if (primary != null && primary.exists()) {
+            val res = runCatching {
+                val bytes = PolicyEnvelope.readAtomic(primary) ?: error("فایل اصلی خالی است.")
+                PolicyEnvelope.decodeEnvelope(bytes)
+            }
+            if (res.isSuccess) return res.getOrNull()
+            planProblems += res.exceptionOrNull()?.message ?: "فایل دادهٔ طرح‌ها خراب است."
+        }
+        if (backup != null && backup.exists()) {
+            val res = runCatching {
+                val bytes = PolicyEnvelope.readAtomic(backup) ?: error("فایل پشتیبان خالی است.")
+                PolicyEnvelope.decodeEnvelope(bytes)
+            }
+            if (res.isSuccess) {
+                problems += "داده از نسخهٔ پشتیبان تأییدشده (CRC32) برگردانده شد."
+                return res.getOrNull()
+            }
+            planProblems += "نسخهٔ پشتیبان نیز خراب است."
+        }
+        return null
+    }
+
+    private fun publishLoaded(
+        loadedPlans: List<Plan>,
+        loadedSettings: ProtectionSettings,
+        loadedPending: List<PendingChange>,
+        planProblems: List<String>,
+        problems: List<String>
+    ) {
+        val pp = planProblems.takeIf { it.isNotEmpty() }?.joinToString(" ")
+        val lp = (planProblems + problems).takeIf { it.isNotEmpty() }?.joinToString(" ")
+        stateRef.set(RepoState(loadedPlans, loadedSettings, loadedPending, lp, pp))
+    }
+
+    private fun readPlansFromPrefs(problems: MutableList<String>): List<Plan> {
         val raw = prefs.getString(KEY_PLANS, null)
         if (raw != null) {
             val decoded = runCatching { decodeAll(raw) }.getOrNull()
@@ -228,7 +400,7 @@ class PlanRepository(private val prefs: SharedPreferences) {
         return emptyList()
     }
 
-    private fun readSettings(problems: MutableList<String>): ProtectionSettings {
+    private fun readSettingsFromPrefs(problems: MutableList<String>): ProtectionSettings {
         val d = ProtectionSettings()
         fun time(key: String, fallback: LocalTime): LocalTime =
             runCatching { LocalTime.parse(prefs.getString(key, fallback.toString())!!) }.getOrElse {
@@ -239,12 +411,16 @@ class PlanRepository(private val prefs: SharedPreferences) {
         var end = time("hours_end", d.lockHoursEnd)
         if (start == end) { start = d.lockHoursStart; end = d.lockHoursEnd }
         return ProtectionSettings(
-            prefs.getBoolean("master_enabled", false), start, end,
-            prefs.getBoolean("reject_focus_calls", false), prefs.getBoolean("mute_focus_messages", false)
+            masterEnabled = prefs.getBoolean("master_enabled", false),
+            lockHoursStart = start,
+            lockHoursEnd = end,
+            rejectCalls = prefs.getBoolean("reject_focus_calls", false),
+            muteMessages = prefs.getBoolean("mute_focus_messages", false),
+            allowRepeatedCalls = prefs.getBoolean(KEY_ALLOW_REPEATED_CALLS, false)
         )
     }
 
-    private fun readPending(problems: MutableList<String>): List<PendingChange> {
+    private fun readPendingFromPrefs(problems: MutableList<String>): List<PendingChange> {
         val raw = prefs.getString(KEY_PENDING, null) ?: return emptyList()
         return runCatching { decodePending(raw) }.getOrElse {
             problems += "درخواست‌های در انتظار خوانده نشدند."
@@ -253,8 +429,9 @@ class PlanRepository(private val prefs: SharedPreferences) {
     }
 
     /**
-     * The only write path: plans, settings and pending requests go into one commit, so a crash can
-     * never leave a half-applied change. In-memory state changes only after the commit succeeded.
+     * The only write path: plans, settings and pending requests go into one verified atomic commit
+     * (CRC32-protected AtomicFile + SharedPreferences mirror), so a crash can never leave a
+     * half-applied change. In-memory state is published atomically only after persistence succeeds.
      */
     @Synchronized
     internal fun commit(
@@ -262,24 +439,47 @@ class PlanRepository(private val prefs: SharedPreferences) {
         nextSettings: ProtectionSettings = settings,
         nextPending: List<PendingChange> = pending
     ) {
-        require(nextSettings.lockHoursStart != nextSettings.lockHoursEnd) { "شروع و پایان باید متفاوت باشند." }
-        val raw = encode(nextPlans)           // also runs requireSavable() on every plan
+        val prev = stateRef.get()
+        require(nextSettings.lockHoursStart != nextSettings.lockHoursEnd) { PolicyMessages.SAME_START_END }
+        val raw = encode(nextPlans) // also runs requireSavable() on every plan
         val verified = decodeAll(raw)
         check(verified.skipped == 0 && verified.plans == nextPlans) { "ثبت طرح‌ها تأیید نشد." }
+        val pendingRaw = JSONArray(nextPending.map { it.toJson() }).toString()
+
+        val primary = stateFile
+        val backup = backupFile
+        if (primary != null) {
+            val envelopeBytes = PolicyEnvelope.encodeEnvelope(raw, nextSettings, pendingRaw)
+            // Verify round-trip checksum & decode before touching disk.
+            val checkDoc = PolicyEnvelope.decodeEnvelope(envelopeBytes)
+            check(checkDoc.skippedPlans == 0 && checkDoc.plans == nextPlans) { "تأیید بستهٔ CRC32 ناموفق بود." }
+            if (backup != null && nextPlans != prev.plans && primary.exists()) {
+                runCatching {
+                    val prevBytes = PolicyEnvelope.readAtomic(primary)
+                    if (prevBytes != null && runCatching { PolicyEnvelope.decodeEnvelope(prevBytes) }.isSuccess) {
+                        PolicyEnvelope.writeAtomic(backup, prevBytes)
+                    }
+                }
+            }
+            PolicyEnvelope.writeAtomic(primary, envelopeBytes)
+        }
+
         val edit = prefs.edit()
-        if (nextPlans != plans) prefs.getString(KEY_PLANS, null)?.let { edit.putString(KEY_PLANS_BACKUP, it) }
-        edit.putString(KEY_PLANS, raw)
+        if (nextPlans != prev.plans) prefs.getString(KEY_PLANS, null)?.let { edit.putString(KEY_PLANS_BACKUP, it) }
+        edit.putInt(KEY_SCHEMA, ENVELOPE_SCHEMA_VERSION)
+            .putString(KEY_PLANS, raw)
             .putBoolean("master_enabled", nextSettings.masterEnabled)
             .putString("hours_start", nextSettings.lockHoursStart.toString())
             .putString("hours_end", nextSettings.lockHoursEnd.toString())
             .putBoolean("reject_focus_calls", nextSettings.rejectCalls)
             .putBoolean("mute_focus_messages", nextSettings.muteMessages)
-            .putString(KEY_PENDING, JSONArray(nextPending.map { it.toJson() }).toString())
+            .putBoolean(KEY_ALLOW_REPEATED_CALLS, nextSettings.allowRepeatedCalls)
+            .putString(KEY_PENDING, pendingRaw)
         check(edit.commit()) { "ذخیره‌سازی انجام نشد." }
-        if (nextPlans != plans) plansProblem = null   // the unreadable data was just overwritten
-        plans = nextPlans
-        settings = nextSettings
-        pending = nextPending
+
+        val nextPlansProblem = if (nextPlans != prev.plans) null else prev.plansProblem
+        val nextLoadProblem = if (nextPlansProblem == null && prev.plansProblem != null) null else prev.loadProblem
+        stateRef.set(RepoState(nextPlans, nextSettings, nextPending, nextLoadProblem, nextPlansProblem))
     }
 
     internal fun save(next: List<Plan>) = commit(nextPlans = next)
@@ -292,11 +492,13 @@ class PlanRepository(private val prefs: SharedPreferences) {
     @Synchronized
     internal fun requestPlanChange(base: Plan, target: Plan?, clock: DelayClock): PendingChange {
         check(pending.none { it is PendingChange.OfPlan && it.base.id == base.id }) {
-            "برای این طرح یک درخواست در انتظار هست. اول آن را لغو کن."
+            PolicyMessages.PENDING_PLAN_EXISTS
         }
         target?.requireSavable()
-        val change = PendingChange.OfPlan(UUID.randomUUID().toString(),
-            DelayDeadline.start(clock, LOOSENING_DELAY_MS), base, target)
+        val change = PendingChange.OfPlan(
+            UUID.randomUUID().toString(),
+            DelayDeadline.start(clock, LOOSENING_DELAY_MS), base, target
+        )
         commit(nextPending = pending + change)
         return change
     }
@@ -304,9 +506,11 @@ class PlanRepository(private val prefs: SharedPreferences) {
     @Synchronized
     internal fun requestSettingsChange(base: ProtectionSettings, target: ProtectionSettings, clock: DelayClock): PendingChange {
         pending.firstOrNull { it is PendingChange.OfSettings && it.base == base && it.target == target }
-            ?.let { return it }   // identical request already waiting
-        val change = PendingChange.OfSettings(UUID.randomUUID().toString(),
-            DelayDeadline.start(clock, LOOSENING_DELAY_MS), base, target)
+            ?.let { return it } // identical request already waiting
+        val change = PendingChange.OfSettings(
+            UUID.randomUUID().toString(),
+            DelayDeadline.start(clock, LOOSENING_DELAY_MS), base, target
+        )
         commit(nextPending = pending + change)
         return change
     }

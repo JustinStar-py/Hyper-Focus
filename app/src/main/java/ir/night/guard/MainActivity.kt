@@ -1,21 +1,16 @@
-// Hyper Focus 0.3.7 — MainActivity.kt (UI batch, part 2/5 — merged with the editor). UNCOMPILED.
-// Base = part 1 (shell once per theme, change(note,onDone,work), backInterceptor, dangerDialog).
-// Added from the editor draft:
-//  - editorDraft state, openEditor(), saveEditor(), requestEditorExit(), closeEditor()
-//  - back goes through backInterceptor (navigateBack unchanged)
-//  - rotation: draft saved/restored by hand (EditorDraft.writeTo / restoreDraft)
-//  - select() inert while editing; bottom bar becomes "انصراف | ذخیره طرح"
-//  - tick never rebuilds the form while editing
-//  - ime() added to the insets
-// Screens home(s)/timer(s)/settings(s) come in parts 3-5; home must call openEditor(plan or null).
 package ir.night.guard
 
 import android.animation.ValueAnimator
 import android.app.*
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.os.*
 import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.animation.PathInterpolator
 import android.widget.*
 import android.window.OnBackInvokedDispatcher
 
@@ -25,16 +20,25 @@ class MainActivity : Activity() {
     lateinit var palette: PixelTheme
     lateinit var body: LinearLayout
     private var scroll: ScrollView? = null
+    private var topBar: LinearLayout? = null
     private var tabBar: LinearLayout? = null
+    private var snackbarView: TextView? = null
     private var shellLight: Boolean? = null
     private val handler = Handler(Looper.getMainLooper())
     private val tabTitles = listOf("طرح‌ها", "تایمر", "تنظیمات")
+    private val tabIcons = listOf(R.drawable.ic_nav_plans, R.drawable.ic_nav_timer, R.drawable.ic_nav_settings)
     private var tab = 0
     private var busy = false
     private var introShowing = false
     private var resumed = false
     var timerDraft = "۲۵"
     var countdown: TextView? = null
+    var timerMeter: FrameLayout? = null
+    var timerTotalDurationMs: Long = 0L
+    var nextPlanCountdown: TextView? = null
+    var nextPlanTarget: java.time.Instant? = null
+    var homePlanLimit: Int = 25
+    var homePlanQuery: String = ""
 
     /** The open plan editor, if any. Use openEditor()/closeEditor(), do not assign directly. */
     var editorDraft: EditorDraft? = null
@@ -52,15 +56,38 @@ class MainActivity : Activity() {
     private var boundary: java.time.Instant? = null
     private var timerWasActive = false
 
+    private val hideSnackbar = Runnable {
+        val sb = snackbarView ?: return@Runnable
+        if (motionTier() == MotionTier.OFF) {
+            sb.visibility = View.GONE
+        } else {
+            sb.animate().alpha(0f).translationY(dp(12).toFloat()).setDuration(140)
+                .withEndAction { sb.visibility = View.GONE }
+                .start()
+        }
+    }
+
     private val tick = Runnable {
         val s = controller.snapshot()
         val unchanged = s.nextBoundary == boundary && s.timerActive == timerWasActive
         when {
             // Editing: never rebuild the form (keyboard, focus, unsaved draft stay put).
             editorDraft != null -> schedule(s)
-            // Running timer on screen: update only the countdown text.
+            // Running timer on screen: update only the countdown text (and meter if present).
             s.timerActive && countdown != null && unchanged -> {
                 countdown?.text = countdownText(s)
+                timerMeter?.let { container ->
+                    if (timerTotalDurationMs > 0L) {
+                        val frac = (1f - s.timerRemainingMillis.toFloat() / timerTotalDurationMs.toFloat()).coerceIn(0f, 1f)
+                        container.removeAllViews()
+                        container.addView(meter(frac, palette.accent), FrameLayout.LayoutParams(-1, dp(8)))
+                    }
+                }
+                schedule(s)
+            }
+            // Home tab with no boundary crossed: update only the next-plan countdown text without rebuilding all cards.
+            unchanged && nextPlanCountdown != null && nextPlanTarget != null && currentFocus !is EditText -> {
+                nextPlanCountdown?.text = nextPlanCountdownText(s.now, nextPlanTarget!!)
                 schedule(s)
             }
             // User is typing and nothing relevant changed: keep the view (and keyboard/focus).
@@ -73,6 +100,8 @@ class MainActivity : Activity() {
         super.onCreate(state)
         tab = state?.getInt("tab") ?: 0
         timerDraft = state?.getString("timerDraft") ?: timerDraft
+        homePlanLimit = state?.getInt("homePlanLimit", 25) ?: 25
+        homePlanQuery = state?.getString("homePlanQuery") ?: ""
         if (state != null) restoreDraft(state)?.let { setEditor(it) }
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
@@ -84,6 +113,8 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("tab", tab)
         outState.putString("timerDraft", timerDraft)
+        outState.putInt("homePlanLimit", homePlanLimit)
+        outState.putString("homePlanQuery", homePlanQuery)
         editorDraft?.writeTo(outState)
         super.onSaveInstanceState(outState)
     }
@@ -112,6 +143,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(hideSnackbar)
         dangerDialog?.dismiss()
         dangerDialog = null
         super.onDestroy()
@@ -125,6 +157,39 @@ class MainActivity : Activity() {
         }
         tab = index
         render(true)
+    }
+
+    fun motionTier(): MotionTier = when {
+        store.reducedMotion || !ValueAnimator.areAnimatorsEnabled() -> MotionTier.OFF
+        getSystemService(ActivityManager::class.java)?.isLowRamDevice == true -> MotionTier.LITE
+        else -> MotionTier.FULL
+    }
+
+    /** Non-blocking transient feedback banner floating above the bottom bar. */
+    fun showSnackbar(message: String) {
+        val sb = snackbarView ?: run {
+            alert(message)
+            return
+        }
+        handler.removeCallbacks(hideSnackbar)
+        sb.animate().cancel()
+        sb.text = message
+        sb.visibility = View.VISIBLE
+        if (motionTier() == MotionTier.OFF) {
+            sb.alpha = 1f
+            sb.translationY = 0f
+        } else {
+            sb.alpha = 0f
+            sb.translationY = dp(12).toFloat()
+            sb.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(180)
+                .setInterpolator(EASE_OUT)
+                .start()
+        }
+        sb.announceForAccessibility(message)
+        handler.postDelayed(hideSnackbar, 3_200L)
     }
 
     // ───────────── editor state ─────────────
@@ -155,7 +220,7 @@ class MainActivity : Activity() {
         if (rerender) render(true)
     }
 
-    private fun requestEditorExit() {
+    fun requestEditorExit() {
         val draft = editorDraft ?: return
         if (!draft.isDirty()) {
             closeEditor(true)
@@ -191,55 +256,166 @@ class MainActivity : Activity() {
 
     // ───────────── shell ─────────────
 
-    /** Built once per theme. render() only swaps the content of [body]. */
-    private fun buildShell() {
-        val root = column().apply {
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setBackgroundColor(palette.background)
-            setOnApplyWindowInsetsListener { v, insets ->
-                // ime() keeps the editor's bottom bar above the keyboard. If HyperOS doubles the
-                // bottom padding, drop ime() here and use adjustResize instead.
-                val bars = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                else insets.systemWindowInsets
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets
-            }
-        }
+    private fun styleSystemBars() {
+        @Suppress("DEPRECATION")
+        window.statusBarColor = palette.background
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = palette.surfaceElevated
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (palette.light) mask else 0, mask)
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = window.decorView.systemUiVisibility
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (palette.light) {
+                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            } else {
+                flags and (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
+            }
         }
-        body = column().apply { setPadding(dp(16), dp(18), dp(16), dp(16)) }
-        val sv = ScrollView(this).apply { addView(body) }
+    }
+
+    /** Built once per theme. render() only swaps the content of [body], [topBar], and [tabBar]. */
+    private fun buildShell() {
+        styleSystemBars()
+        val overlayRoot = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(palette.background)
+            setOnApplyWindowInsetsListener { v, insets ->
+                val bars = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+                ) else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsets
+                }
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        }
+
+        val root = column().apply {
+            setBackgroundColor(palette.background)
+        }
+
+        // Contextual top app bar (shown for full-screen flows like Plan Editor).
+        val header = column().apply {
+            setBackgroundColor(palette.surfaceElevated)
+            visibility = View.GONE
+        }
+        topBar = header
+        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+
+        // Adaptive readable width on tablets / landscape (>= 600dp), full-bleed on phones.
+        val wideScreen = resources.configuration.screenWidthDp >= 600
+        body = column().apply {
+            setPadding(dp(Space.LG), dp(Space.LG), dp(Space.LG), dp(Space.XL))
+        }
+        val scrollHost = FrameLayout(this).apply {
+            val lp = if (wideScreen) {
+                FrameLayout.LayoutParams(dp(560), -2, Gravity.CENTER_HORIZONTAL)
+            } else {
+                FrameLayout.LayoutParams(-1, -2)
+            }
+            addView(body, lp)
+        }
+        val sv = ScrollView(this).apply {
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(scrollHost, FrameLayout.LayoutParams(-1, -2))
+        }
         scroll = sv
         root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
+
         root.addView(View(this).apply { setBackgroundColor(palette.border) }, LinearLayout.LayoutParams(-1, dp(1)))
         val bar = row().apply {
-            setBackgroundColor(palette.surface)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundColor(palette.surfaceElevated)
+            setPadding(dp(Space.SM), dp(Space.XS), dp(Space.SM), dp(Space.XS))
         }
         tabBar = bar
-        root.addView(bar)
-        setContentView(root)
-        root.requestApplyInsets()
+        root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+
+        overlayRoot.addView(root, FrameLayout.LayoutParams(-1, -1))
+
+        // Floating Snackbar above the bottom bar.
+        val sb = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.ink)
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            background = box(palette.surfaceElevated, Radius.MD, palette.accent, strokeDp = 1)
+            elevation = dp(6).toFloat()
+            setPadding(dp(Space.LG), dp(Space.MD), dp(Space.LG), dp(Space.MD))
+            setOnClickListener {
+                handler.removeCallbacks(hideSnackbar)
+                visibility = View.GONE
+            }
+        }
+        snackbarView = sb
+        overlayRoot.addView(
+            sb,
+            FrameLayout.LayoutParams(if (wideScreen) dp(480) else -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                marginStart = dp(Space.LG)
+                marginEnd = dp(Space.LG)
+                bottomMargin = dp(76)
+            }
+        )
+
+        setContentView(overlayRoot)
+        overlayRoot.requestApplyInsets()
         shellLight = palette.light
     }
 
-    /** Bottom bar: tabs normally, "انصراف | ذخیره طرح" while the editor is open. */
+    private fun updateTopBar() {
+        val bar = topBar ?: return
+        bar.removeAllViews()
+        val draft = editorDraft
+        if (draft == null) {
+            bar.visibility = View.GONE
+            return
+        }
+        bar.visibility = View.VISIBLE
+        bar.addView(row().apply {
+            minimumHeight = dp(56)
+            setPadding(dp(Space.SM), dp(Space.XS), dp(Space.LG), dp(Space.XS))
+            val backBtn = FrameLayout(context).apply {
+                minimumWidth = dp(48)
+                minimumHeight = dp(48)
+                isClickable = true
+                isFocusable = true
+                contentDescription = "بازگشت"
+                background = pressable(box(android.graphics.Color.TRANSPARENT, Radius.PILL, strokeDp = 0), Radius.PILL)
+                addView(iconView(R.drawable.ic_back, 22, palette.ink), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+                setOnClickListener { requestEditorExit() }
+            }
+            addView(backBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(hSpacer(Space.XS))
+            flex(heading(if (draft.original == null) "طرح جدید" else "ویرایش طرح", 20))
+        })
+        bar.addView(View(this).apply { setBackgroundColor(palette.border) }, LinearLayout.LayoutParams(-1, dp(1)))
+    }
+
+    /** Bottom bar: Material-style icon+label tabs normally, "انصراف | ذخیره طرح" while editing. */
     private fun updateTabs() {
         val bar = tabBar ?: return
         bar.removeAllViews()
-        fun lp() = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
         val draft = editorDraft
         if (draft != null) {
+            bar.setPadding(dp(Space.MD), dp(Space.SM), dp(Space.MD), dp(Space.SM))
+            fun lp() = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
             bar.addView(action2("انصراف") { requestEditorExit() }, lp())
-            bar.addView(action("ذخیره طرح", true) { saveEditor(draft) }, lp())
+            bar.addView(action("ذخیره طرح", primary = true, iconRes = R.drawable.ic_check) { saveEditor(draft) }, lp())
             return
         }
+        bar.setPadding(dp(Space.SM), dp(Space.XS), dp(Space.SM), dp(Space.XS))
         tabTitles.forEachIndexed { index, title ->
-            bar.addView(tabItem(title, tab == index) { select(index) }, lp())
+            bar.addView(
+                tabItem(title, tabIcons[index], tab == index) { select(index) },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
         }
     }
 
@@ -251,10 +427,15 @@ class MainActivity : Activity() {
         val position = if (transition) 0 else sv.scrollY
         val s = controller.snapshot()
         countdown = null
+        timerMeter = null
+        timerTotalDurationMs = 0L
+        nextPlanCountdown = null
+        nextPlanTarget = null
         body.animate().cancel()
         body.alpha = 1f
         body.translationY = 0f
         body.removeAllViews()
+        updateTopBar()
         updateTabs()
         val draft = editorDraft
         if (draft != null) {
@@ -268,18 +449,18 @@ class MainActivity : Activity() {
             }
         }
         sv.post { sv.scrollTo(0, position) }
-        val motion = when {
-            store.reducedMotion || !ValueAnimator.areAnimatorsEnabled() -> MotionTier.OFF
-            getSystemService(ActivityManager::class.java)?.isLowRamDevice == true -> MotionTier.LITE
-            else -> MotionTier.FULL
-        }
+        val motion = motionTier()
         if (transition && motion != MotionTier.OFF) {
-            body.alpha = .65f
-            if (motion == MotionTier.FULL) body.translationY = dp(8).toFloat()
-            body.animate().alpha(1f).translationY(0f).setDuration(160).start()
+            body.alpha = 0.72f
+            if (motion == MotionTier.FULL) body.translationY = dp(6).toFloat()
+            body.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(180)
+                .setInterpolator(EASE_OUT)
+                .start()
         }
         if (transition) {
-            // Move TalkBack focus to the new page's heading (no-op when TalkBack is off).
             body.post { body.getChildAt(0)?.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null) }
         }
         schedule(s)
@@ -297,12 +478,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Runs [work] on the policy executor (it may wait behind effectsLock, never on the UI thread).
-     * If [work] returns a [ChangeOutcome] (savePlan/deletePlan/updateSettings), the user is told
-     * whether it was applied, filed as a request, or split (PARTIAL; give a [note] to say which
-     * part is which). Any other return value is ignored.
-     * [onDone] runs on the UI thread after success, before the re-render
-     * (e.g. close the editor). On failure the exception message is shown and [onDone] is NOT called.
+     * Runs [work] on the policy executor (never on the UI thread).
+     * If [work] returns a [ChangeOutcome], shows the appropriate user feedback message.
      */
     fun change(
         note: ChangeNote? = null,
@@ -310,7 +487,7 @@ class MainActivity : Activity() {
         work: () -> Any?
     ) {
         if (busy) {
-            alert("ثبت تغییر قبلی در حال انجام است. دوباره تلاش کن.")
+            showSnackbar("ثبت تغییر قبلی در حال انجام است.")
             return
         }
         busy = true
@@ -330,19 +507,50 @@ class MainActivity : Activity() {
 
     /** Immediate cancel of a waiting request (no delay, no confirmation countdown). */
     fun cancelRequest(request: PendingChange) {
-        change {
+        change(onDone = { showSnackbar("درخواست لغو شد.") }) {
             if (!controller.cancelPending(request.id)) {
                 throw IllegalStateException("این درخواست دیگر در انتظار نیست.")
             }
         }
     }
 
-    fun safeStart(intent: Intent) {
-        runCatching { startActivity(intent) }.onFailure { alert("این گزینه روی گوشی در دسترس نیست.") }
+    fun appVersionName(): String = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        info.versionName ?: "unknown"
+    }.getOrDefault("unknown")
+
+    fun copyDiagnosticReport(s: ProtectionSnapshot) {
+        val extra = listOf(
+            "focusAlive=${GuardRuntime.focusService != null} exactAlarm=${exact()}",
+            "master=${s.settings.masterEnabled} strict=${s.strictEnabled} plans=${controller.plans.size} pending=${s.pending.size}",
+            "clockSuspect=${s.clockSuspect} tamperLocked=${s.tamperLocked} failOpen=${s.failOpenProblem != null}",
+            "adaptiveHomeToLockMs=${store.adaptiveHomeToLockMs} adaptiveLockRetryMs=${store.adaptiveLockRetryMs}",
+            "lastHeartbeatMs=${store.lastHeartbeatMillis}"
+        )
+        val report = store.diagnostics.formatReport(appVersionName(), extra)
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Hyper Focus Diagnostics", report))
+            showSnackbar("گزارش عیب‌یابی در کلیپ‌بورد کپی شد.")
+        } else {
+            alert(report)
+        }
     }
 
-    fun dialog() = AlertDialog.Builder(this, if (palette.light)
-        android.R.style.Theme_Material_Light_Dialog_Alert else android.R.style.Theme_Material_Dialog_Alert)
+    fun safeStart(intent: Intent) {
+        runCatching { startActivity(intent) }.onFailure { showSnackbar("این گزینه روی گوشی در دسترس نیست.") }
+    }
+
+    fun dialog() = AlertDialog.Builder(
+        this,
+        if (palette.light) android.R.style.Theme_Material_Light_Dialog_Alert
+        else android.R.style.Theme_Material_Dialog_Alert
+    )
 
     fun alert(message: String) { dialog().setMessage(message).setPositiveButton("باشه", null).show() }
 
@@ -355,13 +563,22 @@ class MainActivity : Activity() {
         introShowing = true
         val upgrade = store.upgradeNotice
         val text = if (upgrade) "خواب شبانه به طرح روزانه تبدیل شد. برنامه‌های منتخب قبلی در طرحی خاموش هستند. ساعت‌ها را بررسی و سپس طرح را روشن کن. اگر قبلاً توقف موقت داشتی، محافظت کلی خاموش مانده است. سخت‌گیری قبلی را می‌توانی در طرح تغییر بدهی."
-            else if (step == 0) "برای گوشی یا برنامه‌ها یک طرح بساز. روزها و ساعت‌ها به وقت تهران هستند. سخت‌کردن قوانین همان لحظه اعمال می‌شود؛ شل‌کردنشان یک درخواست ثبت می‌کند که بعد از $LOOSENING_DELAY_HOURS ساعت و در اولین فرصت خارج از گارد یا اجرای طرح اعمال می‌شود، و تا آن موقع می‌توانی لغوش کنی.".fa()
-            else "تایمر یک‌باره مستقل از طرح‌هاست و لغو نمی‌شود. برای اجرای محدودیت‌ها دسترسی‌پذیری را در تنظیمات بررسی کن."
+        else if (step == 0) "برای گوشی یا برنامه‌ها یک طرح بساز. روزها و ساعت‌ها به وقت تهران هستند. سخت‌کردن قوانین همان لحظه اعمال می‌شود؛ شل‌کردنشان یک درخواست ثبت می‌کند که بعد از $LOOSENING_DELAY_HOURS ساعت و در اولین فرصت خارج از گارد یا اجرای طرح اعمال می‌شود، و تا آن موقع می‌توانی لغوش کنی.".fa()
+        else "تایمر یک‌باره مستقل از طرح‌هاست و لغو نمی‌شود. برای اجرای محدودیت‌ها دسترسی‌پذیری را در تنظیمات بررسی کن."
+        val artWrap = column().apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(Space.LG), dp(Space.MD), dp(Space.LG), dp(Space.XS))
+            addView(artBadge(if (step == 0) R.drawable.pixel_plan else R.drawable.pixel_timer, 76))
+        }
         dialog().setTitle(if (upgrade) "طرح‌های قبلی" else "هایپر فوکوس")
-            .setView(column().apply { addView(art(if (step == 0) R.drawable.pixel_plan else R.drawable.pixel_timer, 96)) })
+            .setView(artWrap)
             .setMessage(text).setCancelable(false)
             .setPositiveButton(if (upgrade || step == 1) "متوجه شدم" else "بعدی") { _, _ ->
                 if (!upgrade && step == 0) intro(1) else change { store.acknowledgeIntro() }
             }.show()
+    }
+
+    companion object {
+        private val EASE_OUT = PathInterpolator(0.2f, 0f, 0f, 1f)
     }
 }

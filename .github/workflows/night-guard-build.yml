@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build installable debug APK
+    name: Test, lint, and build APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,19 +42,28 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Build APK
+      - name: Run unit tests, lint, and build debug APK
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
-      - name: Upload APK artifact
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: night-guard-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
-      - name: Build release APK
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: night-guard-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Build signed release APK (when keystore secret is configured)
+        id: release
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -63,9 +72,16 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ]; then
+            echo "RELEASE_KEYSTORE_BASE64 is not set; skipping signed release build."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
           RELEASE_KEYSTORE_FILE="$GITHUB_WORKSPACE/release.keystore" gradle --no-daemon --stacktrace :app:assembleRelease
+          echo "built=true" >> "$GITHUB_OUTPUT"
       - name: Upload release APK artifact
+        if: steps.release.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: night-guard-release-apk

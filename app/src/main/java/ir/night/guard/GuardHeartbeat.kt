@@ -1,61 +1,87 @@
-// Sonnet 5.5 — Hyper Focus 0.3.7 heartbeat wiring ("batch 2b"), 2026-12-14 ~17:12 Tehran.
-// Reconstructed from the LMArena page text; content verbatim. UNCOMPILED and UNTESTED.
-// See README-037-batch2b.md in this directory for the patches, test notes and
-// the open product question.
-// This file: GuardHeartbeat.kt — full replacement. New: fail-open alert with
-// its own notification ID (2003), white moon icon (R.drawable.ic_stat_moon),
-// heartbeat keeps ticking while fail-open even when monitor is off.
-// FEREYDOUN'S VERIFICATION (against 0.3.6 + batch 1/2, 2026-12-14):
-//  - R.drawable.ic_stat_moon exists (0.3.4 notification icon) — Sonnet's
-//    assumption holds. The alert icon fix (was R.mipmap.ic_launcher) is
-//    included here.
-//  - sync() has a single call site (PolicyCoordinator.reconcile) — signature
-//    unchanged (context, snapshot), so no call-site change needed.
-//  - FAIL_OPEN_NOTIFICATION_ID = 2003 is new and does not collide (2001 =
-//    status, 2002 = accessibility alert, 1003 = heartbeat request code).
-//  - postFailOpenAlert re-posts on every sync while the state lasts
-//    (setOnlyAlertOnce prevents re-buzzing; a dismissed alert returns at the
-//    next reconcile/heartbeat, ~30 min) — Sonnet flags this; if annoying,
-//    setOngoing(true) or a longer interval.
 package ir.night.guard
 
 import android.app.AlarmManager
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.database.ContentObserver
 import android.provider.Settings
 import android.util.Log
 
 /**
- * Always-armed liveness monitor using a separate INEXACT alarm while protection is active.
- * Never claims to restart or rebind FocusAccessibilityService (only system_server can bind it).
- * Detects silent death / revocation and notifies the user — never firing when protection is legitimately off.
+ * Always-armed liveness monitor using:
+ *  1) A ContentObserver on ENABLED_ACCESSIBILITY_SERVICES for instant revocation detection while
+ *     the app process is alive (including volume-key accessibility shortcut disabling).
+ *  2) A separate INEXACT heartbeat alarm while protection is active or fail-open.
  *
  * Also owns the fail-open alert: plans could not be read and none are loaded, so scheduled plans
- * are not enforced. That state is not "legitimately off", so it keeps the heartbeat ticking too.
+ * are not enforced.
  */
 object GuardHeartbeat {
     private const val TAG = "GuardPolicy"
     const val ACTION = "ir.night.guard.HEARTBEAT_ALARM"
-    const val ALERT_CHANNEL_ID = "night_sleep_guard_alert_channel"
-    private const val REQUEST_CODE = 1003
-    private const val ALERT_NOTIFICATION_ID = 2002
-    private const val FAIL_OPEN_NOTIFICATION_ID = 2003
+    const val ALERT_CHANNEL_ID = GuardNotifier.ALERT_CHANNEL_ID
     private const val SESSION_INTERVAL_MS = 15L * 60_000L
     private const val ARMED_INTERVAL_MS = 30L * 60_000L
+
+    @Volatile
+    private var observerRegistered = false
 
     private fun heartbeatIntent(context: Context): PendingIntent =
         PendingIntent.getBroadcast(
             context.applicationContext,
-            REQUEST_CODE,
+            GuardNotifier.RC_HEARTBEAT_ALARM,
             Intent(context.applicationContext, BootAndAlarmReceiver::class.java).setAction(ACTION),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
+    /**
+     * Watches Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES so disabling the service via Settings
+     * or via the hardware volume-key accessibility shortcut raises an immediate alert.
+     */
+    fun registerAccessibilityObserver(context: Context) {
+        if (observerRegistered) return
+        val app = context.applicationContext
+        val uri = Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return
+        runCatching {
+            val observer = object : ContentObserver(GuardRuntime.mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    GuardRuntime.runPolicySafe(app, "a11y-setting-observer") {
+                        val enabled = isAccessibilityEnabledInSettings(app)
+                        val controller = GuardRuntime.coordinator(app)
+                        val snapshot = controller.snapshot(persistClock = false)
+                        if (snapshot.monitor && !enabled) {
+                            Log.w(TAG, "Instant observer detected accessibility revocation!")
+                            controller.store.recordDiagnostic("W", "a11y-observer", "Accessibility service disabled in Settings")
+                            postProtectionStoppedAlert(app, enabledInSettings = false)
+                        } else if (enabled && GuardRuntime.focusService != null) {
+                            cancelAlert(app)
+                        }
+                    }
+                }
+            }
+            app.contentResolver.registerContentObserver(uri, false, observer)
+            observerRegistered = true
+        }.onFailure { Log.w(TAG, "Could not register accessibility ContentObserver", it) }
+    }
+
+    /** Called immediately from FocusAccessibilityService.onDestroy() to avoid waiting for the next heartbeat. */
+    fun onAccessibilityDisconnected(context: Context, snapshot: ProtectionSnapshot) {
+        if (!snapshot.monitor) {
+            cancelAlert(context)
+            return
+        }
+        val enabledInSettings = isAccessibilityEnabledInSettings(context)
+        Log.w(TAG, "Accessibility service disconnected while monitor=true (enabledInSettings=$enabledInSettings)")
+        runCatching {
+            GuardRuntime.coordinator(context).store.recordDiagnostic(
+                "W", "a11y-disconnect", "service destroyed; enabledInSettings=$enabledInSettings"
+            )
+        }
+        postProtectionStoppedAlert(context, enabledInSettings)
+    }
 
     fun sync(context: Context, snapshot: ProtectionSnapshot) {
         val failOpen = snapshot.failOpenProblem
@@ -84,11 +110,9 @@ object GuardHeartbeat {
         val snapshot = controller.reconcile("heartbeat", forceApply = true)
         val expectProtection = snapshot.monitor
         if (expectProtection && (!focusAlive || !enabledInSettings)) {
-            Log.w(
-                TAG,
-                "Heartbeat detected missing accessibility protection: focusAlive=$focusAlive " +
-                    "enabledInSettings=$enabledInSettings active=${snapshot.running}"
-            )
+            val msg = "focusAlive=$focusAlive enabledInSettings=$enabledInSettings active=${snapshot.running}"
+            Log.w(TAG, "Heartbeat detected missing accessibility protection: $msg")
+            controller.store.recordDiagnostic("W", "heartbeat", msg)
             postProtectionStoppedAlert(context, enabledInSettings)
         } else {
             cancelAlert(context)
@@ -110,36 +134,18 @@ object GuardHeartbeat {
         alarm.cancel(heartbeatIntent(context))
     }
 
-    fun ensureAlertChannel(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-            ALERT_CHANNEL_ID,
-            "هشدار توقف محافظ",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "اطلاع‌رسانی در صورت غیرفعال یا متوقف شدن سرویس دسترسی هایپر فوکوس"
-        }
-        manager.createNotificationChannel(channel)
-    }
+    fun ensureAlertChannel(context: Context) = GuardNotifier.ensureAlertChannel(context)
 
     private fun postProtectionStoppedAlert(context: Context, enabledInSettings: Boolean) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        ensureAlertChannel(context)
-
+        GuardNotifier.ensureAlertChannel(context)
         val targetIntent = if (!enabledInSettings) {
             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         } else {
             Intent(context, MainActivity::class.java)
-        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-
-        val contentIntent = PendingIntent.getActivity(
-            context,
-            REQUEST_CODE + 1,
-            targetIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        }
+        val contentIntent = GuardNotifier.openActivityIntent(context, GuardNotifier.RC_ALERT_OPEN, targetIntent)
         val body = if (!enabledInSettings) {
-            "سرویس دسترسی‌پذیری هایپر فوکوس غیرفعال شده است. برای ادامه محافظت، فقط دوباره آن را روشن کن."
+            "سرویس دسترسی‌پذیری هایپر فوکوس غیرفعال شده است. برای ادامه محافظت، دوباره آن را روشن کن."
         } else {
             "سرویس دسترسی‌پذیری هایپر فوکوس توسط سیستم متوقف شده است. برنامه را باز کن یا سرویس را مجدداً فعال کن."
         }
@@ -151,24 +157,16 @@ object GuardHeartbeat {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
-        runCatching { manager.notify(ALERT_NOTIFICATION_ID, notification) }
-            .onFailure { Log.w(TAG, "Failed to post heartbeat alert notification", it) }
+        GuardNotifier.notifySafe(context, GuardNotifier.ALERT_NOTIFICATION_ID, notification, "heartbeat alert")
     }
 
     /**
-     * Plans unreadable + empty list = fail-open. Posted on every sync while the state lasts (a dismissed
-     * alert comes back at the next reconcile/heartbeat); setOnlyAlertOnce keeps it from re-buzzing.
+     * Plans unreadable + empty list = fail-open. Posted on every sync while the state lasts;
+     * setOnlyAlertOnce keeps it from re-buzzing.
      */
     private fun postFailOpenAlert(context: Context, problem: String) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        ensureAlertChannel(context)
-        val contentIntent = PendingIntent.getActivity(
-            context,
-            REQUEST_CODE + 2,
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        GuardNotifier.ensureAlertChannel(context)
+        val contentIntent = GuardNotifier.openMainIntent(context, GuardNotifier.RC_FAIL_OPEN)
         val body = "طرح‌ها خوانده نشدند و طرح‌های زمان‌بندی‌شده اعمال نمی‌شوند. " +
             "برنامه را باز کن و طرح‌ها را بررسی کن.\n$problem"
         val notification = Notification.Builder(context, ALERT_CHANNEL_ID)
@@ -179,21 +177,18 @@ object GuardHeartbeat {
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
             .build()
-        runCatching { manager.notify(FAIL_OPEN_NOTIFICATION_ID, notification) }
-            .onFailure { Log.w(TAG, "Failed to post fail-open alert notification", it) }
+        GuardNotifier.notifySafe(context, GuardNotifier.FAIL_OPEN_NOTIFICATION_ID, notification, "fail-open alert")
     }
 
     private fun cancelFailOpenAlert(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        runCatching { manager.cancel(FAIL_OPEN_NOTIFICATION_ID) }
+        GuardNotifier.cancelSafe(context, GuardNotifier.FAIL_OPEN_NOTIFICATION_ID)
     }
 
     fun cancelAlert(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        runCatching { manager.cancel(ALERT_NOTIFICATION_ID) }
+        GuardNotifier.cancelSafe(context, GuardNotifier.ALERT_NOTIFICATION_ID)
     }
 
-    private fun isAccessibilityEnabledInSettings(context: Context): Boolean {
+    internal fun isAccessibilityEnabledInSettings(context: Context): Boolean {
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES

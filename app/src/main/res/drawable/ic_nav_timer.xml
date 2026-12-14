@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Pixel stopwatch/timer icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,2h6v2h-6zM11,4h2v2h-2zM8,6h8v2h-8zM6,8h2v2h-2zM16,8h2v2h-2zM5,10h2v6h-2zM17,10h2v6h-2zM6,16h2v2h-2zM16,16h2v2h-2zM8,18h8v2h-8zM11,9h2v5h-2zM13,12h2v2h-2z" />
+</vector>

@@ -1,34 +1,3 @@
-// Sonnet 5.5 — Hyper Focus 0.3.7 service batch ("batch 3"), 2026-12-14 ~18:01 Tehran.
-// Reconstructed from the LMArena page text; content verbatim. UNCOMPILED and UNTESTED.
-// See README-037-batch3.md in this directory for the patches and notes.
-// This file: FocusAccessibilityService.kt — full replacement.
-//  - Single decision source: decide() builds the Decision for refresh() and
-//    lockRetryTick; the "sensitive first, exemption never overrides it" rule
-//    lives there and in display().
-//  - GO_HOME sequence: overlay up, then HOME, then LOCK after 300ms
-//    (HOME_TO_LOCK_DELAY_MS), up to 3 attempts with state checks. A NORMAL
-//    refresh (launcher coming forward) does NOT cancel the sequence — only
-//    SCREEN_OFF, a call, a locked keyguard or the end of protection does.
-//    After HOME, the sensitive package name is cleared from foregroundPackage
-//    and lastRealAppPackage, so a late launcher event cannot re-decide on
-//    Settings.
-//  - lockRetryTick no longer measures only strictPhoneLockActive; without
-//    that it stopped immediately for a sensitive package without strict lock
-//    and the open/close loop stayed.
-//  - onDestroy uses muteMessagesActive (batch 2b fix, applied here).
-//  - No references to isResumed or settingsGraceUntil.
-//  - removeOverlay is NOT called after performGlobalAction (overlay stays
-//    until ACTION_SCREEN_OFF); two exceptions added: NORMAL during a sequence
-//    keeps the overlay, SCREEN_OFF cancels the sequence too.
-//  - isTelephonyCallActive unchanged (MODE_IN_COMMUNICATION excluded
-//    deliberately).
-// FEREYDOUN'S VERIFICATION (2026-12-14):
-//  - snapshot.isSensitivePackage(pkg) EXISTS in batch-1 PlanEngine (line 173).
-//  - snapshot.display(pkg, exempt) exists (batch 1, now returning GO_HOME for
-//    sensitive packages — see README-037-batch3.md patch 1).
-//  - HOME_TO_LOCK_DELAY_MS = 300L is Sonnet's UNTESTED guess (HOME is
-//    key-injected, LOCK is direct, so without a gap LOCK might win) — tune on
-//    a real device from the sinceWakeMs logs.
 package ir.night.guard
 
 import android.accessibilityservice.AccessibilityService
@@ -37,9 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
@@ -49,208 +21,76 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
+/**
+ * Thin Android shell around [FocusGuardStateMachine].
+ * Translates AccessibilityEvents, screen broadcasts, audio-mode callbacks, and package changes into
+ * [GuardEvent]s and executes the returned [GuardEffect]s. All policy reads on the hot path are
+ * lock-free and free of disk I/O.
+ */
 class FocusAccessibilityService : AccessibilityService() {
     private val controller by lazy { GuardRuntime.coordinator(this) }
-    private val windows by lazy { getSystemService(WindowManager::class.java) }
+    private val windowManager by lazy { getSystemService(WindowManager::class.java) }
 
-    // Raw latest window event package vs. last non-system-chrome real app package.
-    private var foregroundPackage: String? = null
-    private var lastRealAppPackage: String? = null
-    private var lastRealAppEventElapsed: Long = 0L
-    private var wakeRelockPending: Boolean = false
-    private var wakeAnchorElapsed: Long = 0L
-    private var wakeTriggerSource: String = "none"
+    private var state = GuardState()
     private var overlay: View? = null
+    private var overlayMessage: TextView? = null
+
+    private val homeToLockEstimator = AdaptiveTimingEstimator.forHomeToLock()
+    private val lockRetryEstimator = AdaptiveTimingEstimator.forLockRetry()
 
     @Volatile
     private var exemptions: Set<String> = emptySet()
     @Volatile
+    private var dynamicSensitive: Set<String> = emptySet()
+    @Volatile
     private var lastResolution: Long = Long.MIN_VALUE
     @Volatile
-    private var exemptionsRefreshing: Boolean = false
-    private var screenReceiverRegistered = false
-    private var lastLockAttempt = -1_000L
-    private var lockRetryCount = 0
-    private var sensitiveAttempts = 0
+    private var packagesRefreshing: Boolean = false
 
-    /** What to do for the current window. Built in one place so refresh() and the retry tick agree. */
-    private class Decision(
-        val pkg: String?,
-        val sensitive: Boolean,
-        val exempt: Boolean,
-        val display: FocusDisplay
+    private var screenReceiverRegistered = false
+    private var packageReceiverRegistered = false
+    private var audioModeListener: Any? = null
+
+    private val timers: Map<GuardTimerId, Runnable> = mapOf(
+        GuardTimerId.LOCK_RETRY to Runnable {
+            dispatchSafe("lockRetryTick") {
+                GuardEvent.LockRetryTick(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+            }
+        },
+        GuardTimerId.TRAILING_REFRESH to Runnable {
+            dispatchSafe("trailingRefreshTick") {
+                GuardEvent.TrailingRefreshTick(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+            }
+        },
+        GuardTimerId.SENSITIVE_LOCK to Runnable {
+            dispatchSafe("sensitiveLockTick") {
+                GuardEvent.SensitiveLockTick(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+            }
+        },
+        GuardTimerId.CALL_CHECK to Runnable {
+            dispatchSafe("callCheck") {
+                GuardEvent.CallCheckTick(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+            }
+        },
+        GuardTimerId.VISIBLE_BOUNDARY to Runnable {
+            dispatchSafe("boundaryTick") {
+                GuardEvent.VisibleBoundaryTick(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+            }
+        }
     )
 
-    private fun decide(snapshot: ProtectionSnapshot, afterWake: Boolean): Decision {
-        val strict = snapshot.strictPhoneLockActive
-        val pkg = resolveDecidingPackage(strict, afterWake)
-        // RULE: the sensitive check comes first; an exemption can never apply to a sensitive package
-        // while sensitive protection is on. (With protection off the package is simply not sensitive,
-        // so Settings stays usable.)
-        val sensitive = snapshot.isSensitivePackage(pkg)
-        val exempt = !sensitive && isExemptWindow(pkg, strict)
-        return Decision(pkg, sensitive, exempt, snapshot.display(pkg, exempt))
+    private fun deviceState(): GuardDeviceState {
+        val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
+        val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
+        return GuardDeviceState(interactive = interactive, keyguardLocked = locked, callActive = isTelephonyCallActive())
     }
-
-    private val boundaryTick = Runnable {
-        try {
-            boundaryAt = null
-            Log.i(TAG, "visible-boundary tick fired")
-            refresh()
-            GuardRuntime.runPolicySafe(applicationContext, "visible-boundary") {
-                controller.reconcile("visible-boundary", forceApply = true)
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "boundaryTick crashed", t)
-            runCatching { controller.store.recordError("boundaryTick", t) }
-        }
-    }
-    private var boundaryAt: Long? = null
-
-    private val callCheck = Runnable {
-        try {
-            refresh()
-        } catch (t: Throwable) {
-            Log.e(TAG, "callCheck crashed", t)
-            runCatching { controller.store.recordError("callCheck", t) }
-        }
-    }
-
-    private val trailingRefreshTick = Runnable {
-        try {
-            Log.d(TAG, "trailingRefreshTick evaluating coalesced refresh")
-            refresh(afterWake = wakeRelockPending)
-        } catch (t: Throwable) {
-            Log.e(TAG, "trailingRefreshTick crashed", t)
-            runCatching { controller.store.recordError("trailingRefreshTick", t) }
-        }
-    }
-
-    private val lockRetryTick: Runnable = Runnable {
-        try {
-            if (GuardRuntime.focusService !== this) return@Runnable
-            val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
-            val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
-            val callActive = isTelephonyCallActive()
-            if (locked || !interactive || callActive) {
-                Log.d(TAG, "lockRetry stopped: locked=$locked interactive=$interactive callActive=$callActive")
-                cancelLockRetries()
-                return@Runnable
-            }
-            val snapshot = controller.snapshot(persistClock = false)
-            val now = SystemClock.elapsedRealtime()
-            val d = decide(snapshot, afterWake = wakeRelockPending)
-            if (d.display != FocusDisplay.LOCK_SCREEN) {
-                // Exempt app came forward, session ended, or a sensitive package took over (GO_HOME path).
-                Log.d(TAG, "lockRetry stopped: display=${d.display} deciding=${d.pkg}")
-                cancelLockRetries()
-                refresh()
-                return@Runnable
-            }
-            if (lockRetryCount >= MAX_LOCK_RETRIES) {
-                Log.w(TAG, "lockRetry exhausted ($MAX_LOCK_RETRIES); keeping cover-first overlay active")
-                showOverlay(snapshot.release(d.pkg))
-                return@Runnable
-            }
-            lockRetryCount += 1
-            showOverlay(snapshot.release(d.pkg))
-            lastLockAttempt = now
-            val sent = runCatching { performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrElse { t ->
-                Log.e(TAG, "performGlobalAction threw on retry #$lockRetryCount", t)
-                runCatching { controller.store.recordError("lockRetry", t) }
-                false
-            }
-            Log.i(
-                TAG,
-                "lockRetry #$lockRetryCount: sent=$sent deciding=${d.pkg} fg=$foregroundPackage " +
-                    "lastReal=$lastRealAppPackage trigger=$wakeTriggerSource sinceWakeMs=${sinceWakeMs(now)}"
-            )
-            if (lockRetryCount < MAX_LOCK_RETRIES) {
-                GuardRuntime.mainHandler.postDelayed(lockRetryTick, LOCK_RETRY_DELAY_MS)
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "lockRetryTick crashed", t)
-            runCatching { controller.store.recordError("lockRetryTick", t) }
-        }
-    }
-
-    /**
-     * Second half of the sensitive-package sequence (HOME has already been sent): lock the screen and
-     * verify it landed. Not cancelled by a NORMAL refresh (the launcher coming forward after HOME is
-     * expected); only by screen off, an active call, a locked keyguard or the end of protection.
-     */
-    private val sensitiveLockTick: Runnable = Runnable {
-        try {
-            if (GuardRuntime.focusService !== this) return@Runnable
-            val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
-            val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
-            if (locked || !interactive || isTelephonyCallActive()) {
-                Log.d(TAG, "sensitiveLock done/stopped: locked=$locked interactive=$interactive")
-                sensitiveAttempts = 0
-                return@Runnable
-            }
-            val snapshot = controller.snapshot(persistClock = false)
-            if (!snapshot.sensitiveProtectionActive) {
-                sensitiveAttempts = 0
-                refresh()
-                return@Runnable
-            }
-            if (sensitiveAttempts >= MAX_LOCK_RETRIES) {
-                // Leave the user on the home screen; the next sensitive window starts a fresh sequence.
-                Log.w(TAG, "sensitiveLock exhausted ($MAX_LOCK_RETRIES)")
-                sensitiveAttempts = 0
-                return@Runnable
-            }
-            sensitiveAttempts += 1
-            lastLockAttempt = SystemClock.elapsedRealtime()
-            val sent = runCatching { performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrElse { t ->
-                Log.e(TAG, "sensitive lock threw on attempt #$sensitiveAttempts", t)
-                runCatching { controller.store.recordError("sensitiveLock", t) }
-                false
-            }
-            Log.i(TAG, "sensitiveLock #$sensitiveAttempts: sent=$sent fg=$foregroundPackage")
-            GuardRuntime.mainHandler.postDelayed(sensitiveLockTick, LOCK_RETRY_DELAY_MS)
-        } catch (t: Throwable) {
-            Log.e(TAG, "sensitiveLockTick crashed", t)
-            runCatching { controller.store.recordError("sensitiveLockTick", t) }
-        }
-    }
-
-    private fun cancelLockRetries() {
-        GuardRuntime.mainHandler.removeCallbacks(lockRetryTick)
-        GuardRuntime.mainHandler.removeCallbacks(trailingRefreshTick)
-        lockRetryCount = 0
-    }
-
-    private fun sensitiveSequenceActive() = GuardRuntime.mainHandler.hasCallbacks(sensitiveLockTick)
-
-    private fun cancelSensitiveSequence() {
-        GuardRuntime.mainHandler.removeCallbacks(sensitiveLockTick)
-        sensitiveAttempts = 0
-    }
-
-    /** HOME first so that unlocking later lands on the launcher, not back in Settings. Then LOCK. */
-    private fun startSensitiveSequence(pkg: String?) {
-        sensitiveAttempts = 0
-        val sent = runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }.getOrElse { t ->
-            Log.e(TAG, "performGlobalAction(HOME) threw", t)
-            runCatching { controller.store.recordError("sensitiveHome", t) }
-            false
-        }
-        Log.i(TAG, "sensitive GO_HOME dispatched: sent=$sent pkg=$pkg")
-        // Forget the stale sensitive window. If the launcher event is late, a screen-off/unlock in
-        // between must not decide on Settings again.
-        if (lastRealAppPackage == pkg) lastRealAppPackage = null
-        if (foregroundPackage == pkg) foregroundPackage = null
-        GuardRuntime.mainHandler.postDelayed(sensitiveLockTick, HOME_TO_LOCK_DELAY_MS)
-    }
-
-    private fun sinceWakeMs(now: Long): Long =
-        if (wakeAnchorElapsed > 0L) (now - wakeAnchorElapsed).coerceAtLeast(0L) else -1L
 
     private fun isTelephonyCallActive(): Boolean {
         val audioMode = getSystemService(AudioManager::class.java)?.mode
@@ -258,117 +98,180 @@ class FocusAccessibilityService : AccessibilityService() {
         return audioMode == AudioManager.MODE_RINGTONE || audioMode == AudioManager.MODE_IN_CALL
     }
 
-    private fun scheduleVisibleBoundary(next: Long?) {
-        if (next == boundaryAt) return
-        GuardRuntime.mainHandler.removeCallbacks(boundaryTick)
-        boundaryAt = next
-        if (next != null) {
-            val delay = (next - System.currentTimeMillis() + BOUNDARY_GRACE_MS).coerceAtLeast(MIN_BOUNDARY_DELAY_MS)
-            GuardRuntime.mainHandler.postDelayed(boundaryTick, delay)
+    private fun effectiveExemptions(): Set<String> {
+        val cached = exemptions
+        if (cached.isNotEmpty()) return cached
+        return setOf("android", FocusGuardStateMachine.SYSTEM_UI_PACKAGE, "com.android.settings", packageName)
+    }
+
+    private fun policyContext(): GuardPolicyContext = GuardPolicyContext(
+        snapshot = controller.snapshot(persistClock = false),
+        exemptions = effectiveExemptions(),
+        extraSensitivePackages = dynamicSensitive,
+        selfPackage = packageName,
+        adaptiveHomeToLockMs = homeToLockEstimator.currentDelayMs(),
+        adaptiveLockRetryMs = lockRetryEstimator.currentDelayMs()
+    )
+
+    private fun dispatchSafe(source: String, buildEvent: () -> GuardEvent) {
+        try {
+            if (GuardRuntime.focusService !== this) return
+            val event = buildEvent()
+            val ctx = policyContext()
+            val (nextState, effects) = FocusGuardStateMachine.reduce(state, event, ctx)
+            state = nextState
+            executeEffects(effects)
+        } catch (t: Throwable) {
+            Log.e(TAG, "$source crashed", t)
+            runCatching { controller.store.recordError(source, t) }
         }
     }
 
-    private fun refreshExemptionsAsync(force: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
-        if (!force && (exemptionsRefreshing || (lastResolution != Long.MIN_VALUE && now - lastResolution < EXEMPTION_CACHE_MS))) {
-            return
-        }
-        exemptionsRefreshing = true
-        GuardRuntime.runPolicySafe(applicationContext, "refresh-exemptions") {
-            try {
-                exemptions = controller.safeCommunicationPackages()
-                lastResolution = SystemClock.elapsedRealtime()
-            } finally {
-                exemptionsRefreshing = false
+    private fun executeEffects(effects: List<GuardEffect>) {
+        for (effect in effects) {
+            when (effect) {
+                is GuardEffect.ShowOverlay -> showOverlay(effect.until)
+                GuardEffect.RemoveOverlay -> removeOverlay()
+                GuardEffect.GoHome -> {
+                    val sent = runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }.getOrElse { t ->
+                        Log.e(TAG, "performGlobalAction(HOME) threw", t)
+                        runCatching { controller.store.recordError("sensitiveHome", t) }
+                        false
+                    }
+                    Log.d(TAG, "GLOBAL_ACTION_HOME sent=$sent")
+                }
+                GuardEffect.LockScreen -> {
+                    val sent = runCatching { performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrElse { t ->
+                        Log.e(TAG, "performGlobalAction(LOCK_SCREEN) threw", t)
+                        runCatching { controller.store.recordError("performGlobalAction", t) }
+                        false
+                    }
+                    Log.d(TAG, "GLOBAL_ACTION_LOCK_SCREEN sent=$sent")
+                }
+                is GuardEffect.ScheduleTimer -> {
+                    val runnable = timers[effect.id] ?: continue
+                    GuardRuntime.mainHandler.removeCallbacks(runnable)
+                    GuardRuntime.mainHandler.postDelayed(runnable, effect.delayMs)
+                }
+                is GuardEffect.CancelTimer -> {
+                    timers[effect.id]?.let { GuardRuntime.mainHandler.removeCallbacks(it) }
+                }
+                is GuardEffect.RecordLockLatency -> {
+                    val updated = lockRetryEstimator.record(effect.latencyMs)
+                    controller.store.adaptiveLockRetryMs = updated
+                }
+                is GuardEffect.RecordSensitiveHomeLatency -> {
+                    val updated = homeToLockEstimator.record(effect.latencyMs)
+                    controller.store.adaptiveHomeToLockMs = updated
+                }
+                GuardEffect.RefreshExemptionsIfNeeded -> refreshPackageCachesAsync(force = false)
+                GuardEffect.TriggerBoundaryReconcile -> {
+                    GuardRuntime.runPolicySafe(applicationContext, "visible-boundary") {
+                        controller.reconcile("visible-boundary", forceApply = true)
+                    }
+                }
+                is GuardEffect.LogInfo -> Log.i(TAG, effect.message)
+                is GuardEffect.LogDebug -> Log.d(TAG, effect.message)
+                is GuardEffect.LogWarn -> {
+                    Log.w(TAG, effect.message)
+                    runCatching { controller.store.recordDiagnostic("W", "focus-service", effect.message) }
+                }
             }
         }
     }
 
-    private fun effectiveExemptions(): Set<String> {
-        val cached = exemptions
-        if (cached.isNotEmpty()) return cached
-        return setOf("android", SYSTEM_UI_PACKAGE, "com.android.settings", packageName)
-    }
-
     /**
-     * Resolve the package to evaluate against policy:
-     * - Ignore system-chrome packages (SystemUI / android) in favor of lastRealAppPackage so
-     *   stale SystemUI after unlock or closing the shade over a blocked app cannot bypass enforcement.
+     * Reads package names of currently visible interactive application windows to detect split-screen,
+     * floating windows (HyperOS), and PiP. NEVER reads node text or screen content.
      */
-    private fun resolveDecidingPackage(strictSession: Boolean, afterWake: Boolean): String? {
-        val fg = foregroundPackage
-        if (fg != null && fg !in SYSTEM_CHROME_PACKAGES) {
-            return fg
+    private fun readVisibleAppPackages(): Set<String> {
+        val windowList = runCatching { windows }.getOrNull() ?: return emptySet()
+        if (windowList.isEmpty()) return emptySet()
+        val result = LinkedHashSet<String>()
+        for (win in windowList) {
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            try {
+                val pkg = root.packageName?.toString()
+                if (!pkg.isNullOrBlank() &&
+                    pkg != packageName &&
+                    pkg !in FocusGuardStateMachine.SYSTEM_CHROME_PACKAGES
+                ) {
+                    result.add(pkg)
+                }
+            } finally {
+                if (Build.VERSION.SDK_INT < 33) {
+                    @Suppress("DEPRECATION")
+                    runCatching { root.recycle() }
+                }
+            }
         }
-        if ((afterWake || wakeRelockPending) && lastRealAppPackage != null) {
-            return lastRealAppPackage
-        }
-        return lastRealAppPackage ?: if (strictSession) null else fg
+        return result
     }
 
-    /** Callers must check the sensitive rule first (see decide()); this only answers "is it exempt?". */
-    private fun isExemptWindow(decidingPackage: String?, strictSession: Boolean): Boolean {
-        val currentExemptions = effectiveExemptions()
-        if (decidingPackage == packageName) return true
-        return if (strictSession) {
-            // In strict mode: null (e.g. first wake after 23:00 start while screen was off) is NOT exempt.
-            // Exempt only if the last real app (or fresh post-wake real app) is explicitly exempt
-            // (dialer, SMS, alarm, Settings safety hatch while sensitive protection is off).
-            decidingPackage != null &&
-                decidingPackage !in SYSTEM_CHROME_PACKAGES &&
-                decidingPackage in currentExemptions
-        } else {
-            // Non-strict mode: unknown package stays normal; a known blocked lastRealAppPackage
-            // keeps its overlay even when SystemUI shade opens/closes over it.
-            decidingPackage == null || decidingPackage in currentExemptions
+    private fun refreshPackageCachesAsync(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && (packagesRefreshing || (lastResolution != Long.MIN_VALUE && now - lastResolution < PACKAGE_CACHE_FALLBACK_MS))) {
+            return
+        }
+        packagesRefreshing = true
+        GuardRuntime.runPolicySafe(applicationContext, "refresh-package-caches") {
+            try {
+                exemptions = controller.safeCommunicationPackages()
+                dynamicSensitive = controller.resolveDynamicSensitivePackages()
+                lastResolution = SystemClock.elapsedRealtime()
+            } finally {
+                packagesRefreshing = false
+            }
         }
     }
 
     private val screenEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            try {
-                val now = SystemClock.elapsedRealtime()
-                when (intent.action) {
-                    Intent.ACTION_SCREEN_OFF -> {
-                        // Do NOT clear foregroundPackage or lastRealAppPackage; preserve last real app
-                        // and arm wakeRelockPending for the next unlock.
-                        Log.i(
-                            TAG,
-                            "ACTION_SCREEN_OFF: fg=$foregroundPackage lastReal=$lastRealAppPackage " +
-                                "trigger=$wakeTriggerSource relockLatencyMs=${sinceWakeMs(now)}"
-                        )
-                        wakeRelockPending = true
-                        wakeAnchorElapsed = 0L
-                        wakeTriggerSource = "none"
-                        cancelLockRetries()
-                        cancelSensitiveSequence()
-                        scheduleVisibleBoundary(null)
-                        GuardRuntime.mainHandler.removeCallbacks(callCheck)
-                        removeOverlay()
-                    }
-                    Intent.ACTION_SCREEN_ON -> {
-                        Log.d(TAG, "ACTION_SCREEN_ON: fg=$foregroundPackage lastReal=$lastRealAppPackage")
-                        refresh(afterWake = true)
-                    }
-                    Intent.ACTION_USER_PRESENT -> {
-                        if (wakeAnchorElapsed == 0L) {
-                            wakeAnchorElapsed = now
-                            wakeTriggerSource = "USER_PRESENT"
-                        }
-                        wakeRelockPending = true
-                        Log.i(
-                            TAG,
-                            "ACTION_USER_PRESENT: fg=$foregroundPackage lastReal=$lastRealAppPackage " +
-                                "trigger=$wakeTriggerSource lastRealAgeMs=${if (lastRealAppEventElapsed > 0L) now - lastRealAppEventElapsed else -1L}"
-                        )
-                        refresh(afterWake = true)
-                    }
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> dispatchSafe("screenEvents:OFF") {
+                    GuardEvent.ScreenOff(SystemClock.elapsedRealtime())
                 }
-            } catch (t: Throwable) {
-                Log.e(TAG, "screenEvents receiver crashed for ${intent.action}", t)
-                runCatching { controller.store.recordError("screenEvents:${intent.action}", t) }
+                Intent.ACTION_SCREEN_ON -> dispatchSafe("screenEvents:ON") {
+                    GuardEvent.ScreenOn(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+                }
+                Intent.ACTION_USER_PRESENT -> dispatchSafe("screenEvents:USER_PRESENT") {
+                    GuardEvent.UserPresent(SystemClock.elapsedRealtime(), System.currentTimeMillis(), deviceState())
+                }
             }
         }
+    }
+
+    private val packageEvents = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            Log.d(TAG, "Package event ${intent.action}; invalidating exemptions & sensitive cache")
+            refreshPackageCachesAsync(force = true)
+        }
+    }
+
+    private fun registerAudioModeListener() {
+        if (Build.VERSION.SDK_INT < 31 || audioModeListener != null) return
+        runCatching {
+            val audio = getSystemService(AudioManager::class.java) ?: return
+            audioModeListener = Api31AudioMode.register(audio, mainExecutor) {
+                dispatchSafe("audioModeChanged") {
+                    GuardEvent.CallModeChanged(
+                        SystemClock.elapsedRealtime(),
+                        System.currentTimeMillis(),
+                        deviceState()
+                    )
+                }
+            }
+        }.onFailure { Log.w(TAG, "Failed to register AudioManager OnModeChangedListener", it) }
+    }
+
+    private fun unregisterAudioModeListener() {
+        if (Build.VERSION.SDK_INT < 31) return
+        val listener = audioModeListener ?: return
+        audioModeListener = null
+        runCatching {
+            getSystemService(AudioManager::class.java)?.let { Api31AudioMode.unregister(it, listener) }
+        }.onFailure { Log.w(TAG, "Failed to unregister AudioManager OnModeChangedListener", it) }
     }
 
     override fun onServiceConnected() {
@@ -377,7 +280,10 @@ class FocusAccessibilityService : AccessibilityService() {
             Log.i(TAG, "FocusAccessibilityService connected")
             GuardRuntime.logLastProcessExit(applicationContext)
             GuardRuntime.focusService = this
-            refreshExemptionsAsync(force = true)
+            homeToLockEstimator.restore(controller.store.adaptiveHomeToLockMs)
+            lockRetryEstimator.restore(controller.store.adaptiveLockRetryMs)
+            refreshPackageCachesAsync(force = true)
+
             if (!screenReceiverRegistered) {
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_ON)
@@ -391,6 +297,22 @@ class FocusAccessibilityService : AccessibilityService() {
                 }
                 screenReceiverRegistered = true
             }
+            if (!packageReceiverRegistered) {
+                val pkgFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_PACKAGE_ADDED)
+                    addAction(Intent.ACTION_PACKAGE_REMOVED)
+                    addAction(Intent.ACTION_PACKAGE_REPLACED)
+                    addAction(Intent.ACTION_PACKAGE_CHANGED)
+                    addDataScheme("package")
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(packageEvents, pkgFilter, RECEIVER_NOT_EXPORTED)
+                } else {
+                    registerReceiver(packageEvents, pkgFilter)
+                }
+                packageReceiverRegistered = true
+            }
+            registerAudioModeListener()
             GuardRuntime.runPolicySafe(applicationContext, "focus-service-connected") {
                 controller.reconcile("focus-service-connected", forceApply = true)
             }
@@ -401,181 +323,181 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        try {
-            if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-            val pkg = event.packageName?.toString() ?: return
-            val cls = event.className?.toString()
-            // Ignore the service's own overlay events while keeping MainActivity visible.
-            if (pkg == packageName && overlay != null && cls != MainActivity::class.java.name) return
-            val now = SystemClock.elapsedRealtime()
-            foregroundPackage = pkg
-            if (pkg !in SYSTEM_CHROME_PACKAGES) {
-                lastRealAppPackage = pkg
-                lastRealAppEventElapsed = now
-            }
-            // Second wake-relock trigger: if keyguard is already open while wakeRelockPending is armed,
-            // do not wait for ACTION_USER_PRESENT to arrive.
-            val keyguardOpen = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
-            var triggerAfterWake = false
-            if (wakeRelockPending && keyguardOpen) {
-                if (wakeAnchorElapsed == 0L) {
-                    wakeAnchorElapsed = now
-                    wakeTriggerSource = "WINDOW_OPEN"
-                    Log.i(TAG, "wake-window-trigger: pkg=$pkg cls=$cls lastReal=$lastRealAppPackage")
-                }
-                triggerAfterWake = true
-                if (pkg !in SYSTEM_CHROME_PACKAGES && now - wakeAnchorElapsed > FRESH_WAKE_EVENT_MS) {
-                    wakeRelockPending = false
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                val pkg = event.packageName?.toString() ?: return
+                val cls = event.className?.toString()
+                val isOwnOverlay = pkg == packageName && overlay != null && cls != MainActivity::class.java.name
+                dispatchSafe("onAccessibilityEvent:state") {
+                    GuardEvent.WindowChanged(
+                        pkg = pkg,
+                        cls = cls,
+                        isOwnOverlay = isOwnOverlay,
+                        visibleAppPackages = readVisibleAppPackages(),
+                        nowElapsed = SystemClock.elapsedRealtime(),
+                        nowWall = System.currentTimeMillis(),
+                        device = deviceState()
+                    )
                 }
             }
-            Log.d(
-                TAG,
-                "windowEvent: pkg=$pkg cls=$cls lastReal=$lastRealAppPackage " +
-                    "keyguardOpen=$keyguardOpen wakePending=$wakeRelockPending"
-            )
-            refresh(afterWake = triggerAfterWake || wakeRelockPending)
-        } catch (t: Throwable) {
-            Log.e(TAG, "onAccessibilityEvent crashed", t)
-            runCatching { controller.store.recordError("onAccessibilityEvent", t) }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                val visible = readVisibleAppPackages()
+                if (visible == state.visibleAppPackages) return
+                dispatchSafe("onAccessibilityEvent:windows") {
+                    GuardEvent.WindowsUpdated(
+                        visibleAppPackages = visible,
+                        nowElapsed = SystemClock.elapsedRealtime(),
+                        nowWall = System.currentTimeMillis(),
+                        device = deviceState()
+                    )
+                }
+            }
         }
     }
 
     fun refresh(afterWake: Boolean = false) {
-        try {
-            if (GuardRuntime.focusService !== this) return
-            val snapshot = controller.snapshot(persistClock = false)
-            val session = snapshot.phoneLockActive
-            val strictSession = snapshot.strictPhoneLockActive
-            val now = SystemClock.elapsedRealtime()
-            val d = decide(snapshot, afterWake)
-            val selectedBlocked = d.pkg in snapshot.blockedPackages
-            val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
-            val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
-            val callActive = isTelephonyCallActive()
-            scheduleVisibleBoundary(if (interactive) snapshot.nextBoundary?.toEpochMilli() else null)
-            GuardRuntime.mainHandler.removeCallbacks(callCheck)
-            if (interactive && !locked && callActive && (session || selectedBlocked || d.sensitive)) {
-                // A call can end without changing the foreground window.
-                GuardRuntime.mainHandler.postDelayed(callCheck, 2_000L)
-            }
-            if (locked || !interactive || callActive) {
-                cancelLockRetries()
-                cancelSensitiveSequence()
-                removeOverlay()
-                return
-            }
-            // Refresh exemption cache off-thread so the unlock hot path does zero PackageManager IPC.
-            refreshExemptionsAsync(force = false)
-            Log.d(
-                TAG,
-                "refresh: display=${d.display} session=$session strict=$strictSession selectedBlocked=$selectedBlocked " +
-                    "sensitive=${d.sensitive} sensitiveProtection=${snapshot.sensitiveProtectionActive} " +
-                    "exempt=${d.exempt} deciding=${d.pkg} fg=$foregroundPackage lastReal=$lastRealAppPackage " +
-                    "afterWake=$afterWake wakePending=$wakeRelockPending trigger=$wakeTriggerSource"
+        dispatchSafe("refresh") {
+            GuardEvent.Refresh(
+                nowElapsed = SystemClock.elapsedRealtime(),
+                nowWall = System.currentTimeMillis(),
+                device = deviceState(),
+                visibleAppPackages = readVisibleAppPackages(),
+                afterWake = afterWake
             )
-            when (d.display) {
-                FocusDisplay.NORMAL -> {
-                    // Removal rule: exempt app came forward or session ended -> remove overlay and stop retries.
-                    wakeRelockPending = false
-                    cancelLockRetries()
-                    // A HOME->LOCK sequence in flight keeps its cover until the lock lands (or SCREEN_OFF).
-                    if (!sensitiveSequenceActive()) removeOverlay()
-                }
-                FocusDisplay.OVERLAY -> {
-                    wakeRelockPending = false
-                    cancelLockRetries()
-                    showOverlay(snapshot.release(d.pkg))
-                }
-                FocusDisplay.GO_HOME -> {
-                    // Cover first, then HOME, then LOCK. Locking alone would bring the user back
-                    // into Settings/Play at the next unlock and the relock loop would never end.
-                    showOverlay(snapshot.release(d.pkg))
-                    cancelLockRetries()
-                    if (!sensitiveSequenceActive()) startSensitiveSequence(d.pkg)
-                }
-                FocusDisplay.LOCK_SCREEN -> {
-                    // Cover-first: block touches immediately; keep overlay up until ACTION_SCREEN_OFF
-                    // (or until NORMAL/callActive removes it).
-                    showOverlay(snapshot.release(d.pkg))
-                    val elapsedSinceLast = now - lastLockAttempt
-                    if (elapsedSinceLast >= LOCK_MIN_GAP_MS) {
-                        lastLockAttempt = now
-                        lockRetryCount = 0
-                        GuardRuntime.mainHandler.removeCallbacks(lockRetryTick)
-                        GuardRuntime.mainHandler.removeCallbacks(trailingRefreshTick)
-                        val sent = runCatching { performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrElse { t ->
-                            Log.e(TAG, "performGlobalAction threw", t)
-                            runCatching { controller.store.recordError("performGlobalAction", t) }
-                            false
-                        }
-                        Log.i(
-                            TAG,
-                            "LOCK_SCREEN dispatched: sent=$sent deciding=${d.pkg} trigger=$wakeTriggerSource " +
-                                "afterWake=$afterWake sinceWakeMs=${sinceWakeMs(now)}"
-                        )
-                        // Always schedule a state-checked retry because performGlobalAction()==true
-                        // only means dispatched, not that the screen actually locked.
-                        GuardRuntime.mainHandler.postDelayed(lockRetryTick, LOCK_RETRY_DELAY_MS)
-                    } else {
-                        // Coalesce throttled refresh into a trailing evaluation while overlay stays up.
-                        val remaining = (LOCK_MIN_GAP_MS - elapsedSinceLast).coerceAtLeast(25L)
-                        if (!GuardRuntime.mainHandler.hasCallbacks(lockRetryTick) &&
-                            !GuardRuntime.mainHandler.hasCallbacks(trailingRefreshTick)
-                        ) {
-                            GuardRuntime.mainHandler.postDelayed(trailingRefreshTick, remaining)
-                        }
-                    }
-                }
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "refresh() crashed", t)
-            runCatching { controller.store.recordError("refresh", t) }
         }
     }
 
-    private var overlayMessage: TextView? = null
-
     private fun showOverlay(until: java.time.Instant?) {
-        val message = until?.let { "این برنامه تا ساعت ${clock(it)} محدود است." }
-            ?: "این برنامه در زمان تمرکز محدود است."
-        overlayMessage?.text = message
-        if (overlay != null || windows == null) return
-        val content = LinearLayout(this).apply {
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        val pillText = until?.let { "تا ساعت ${clock(it)}" } ?: "در زمان تمرکز"
+        overlayMessage?.text = pillText
+        if (overlay != null || windowManager == null) return
+
+        val theme = PixelTheme(controller.store.themeMode == GuardStore.THEME_LIGHT)
+        fun dp(n: Int) = dpOf(n)
+
+        fun overlayButton(title: String, primary: Boolean, onClick: () -> Unit): Button = Button(this).apply {
+            text = title
+            textSize = 15.5f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            minimumHeight = dp(52)
+            stateListAnimator = null
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            val fg = if (primary) theme.onAccent else theme.ink
+            val bg = if (primary) theme.accent else theme.surfaceElevated
+            setTextColor(fg)
+            val base = GradientDrawable().apply {
+                setColor(bg)
+                cornerRadius = dp(Radius.MD).toFloat()
+                if (!primary) setStroke(dp(1), theme.borderStrong)
+            }
+            val mask = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(Radius.MD).toFloat()
+            }
+            val rippleColor = withAlpha(if (primary) theme.onAccent else theme.accent, 0x33)
+            background = RippleDrawable(ColorStateList.valueOf(rippleColor), base, mask)
+            setOnClickListener { onClick() }
+        }
+
+        val cardPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(32, 24, 32, 24)
-            setBackgroundColor(Color.rgb(12, 16, 24))
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(28), dp(24), dp(24))
+            background = GradientDrawable().apply {
+                setColor(theme.surface)
+                cornerRadius = dp(Radius.LG).toFloat()
+                setStroke(dp(1), theme.borderStrong)
+            }
+
+            // Crisp pixel-lock medallion
+            val artFrame = FrameLayout(context).apply {
+                background = GradientDrawable().apply {
+                    setColor(theme.inset)
+                    cornerRadius = dp(Radius.LG).toFloat()
+                    setStroke(dp(1), theme.border)
+                }
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                addView(
+                    ImageView(context).apply {
+                        setImageResource(R.drawable.pixel_lock)
+                        drawable?.mutate()?.setFilterBitmap(false)
+                    },
+                    FrameLayout.LayoutParams(dp(80), dp(80), Gravity.CENTER)
+                )
+            }
+            addView(artFrame, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(18) })
+
             addView(TextView(context).apply {
                 text = "وقتِ تمرکز"
-                textSize = 34f
+                textSize = 26f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
+                setTextColor(theme.ink)
             })
+
+            // Release time pill badge with tabular numerals and pixel lock icon
+            val pill = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(theme.accentContainer)
+                    cornerRadius = dp(Radius.PILL).toFloat()
+                    setStroke(dp(1), withAlpha(theme.accent, 0x66))
+                }
+                runCatching { getDrawable(R.drawable.ic_lock_sm)?.mutate() }.getOrNull()?.let { d ->
+                    d.setTint(theme.accent)
+                    addView(ImageView(context).apply { setImageDrawable(d) }, LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+                        marginEnd = dp(6)
+                    })
+                }
+                addView(TextView(context).apply {
+                    overlayMessage = this
+                    text = pillText
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    fontFeatureSettings = "tnum"
+                    setTextColor(theme.accent)
+                })
+            }
+            addView(pill, LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(14)
+            })
+
             addView(TextView(context).apply {
-                overlayMessage = this
-                text = message
-                textSize = 16f
+                text = "این برنامه در بازهٔ تمرکز محدود است."
+                textSize = 14.5f
                 gravity = Gravity.CENTER
-                setTextColor(Color.rgb(190, 204, 221))
-                setPadding(0, 12, 0, 28)
-            })
-            addView(Button(context).apply {
-                text = "خانه"
-                setOnClickListener { performGlobalAction(GLOBAL_ACTION_HOME) }
-            })
-            addView(Button(context).apply {
-                text = "بازکردن هایپر فوکوس"
-                setOnClickListener {
+                setLineSpacing(0f, 1.35f)
+                setTextColor(theme.subtle)
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(24) })
+
+            addView(
+                overlayButton("بازگشت به خانه", primary = true) { performGlobalAction(GLOBAL_ACTION_HOME) },
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+            )
+            addView(
+                overlayButton("بازکردن هایپر فوکوس", primary = false) {
                     runCatching {
                         startActivity(
                             Intent(this@FocusAccessibilityService, MainActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     }
-                }
-            })
+                },
+                LinearLayout.LayoutParams(-1, -2)
+            )
+        }
+
+        val content = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(theme.background)
+            setPadding(dp(24), dp(32), dp(24), dp(32))
+            val widthPx = resources.displayMetrics.widthPixels
+            val cardW = if (widthPx > dp(428)) dp(380) else FrameLayout.LayoutParams.MATCH_PARENT
+            addView(cardPanel, FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -591,7 +513,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 fitInsetsTypes = 0
             }
         }
-        runCatching { windows?.addView(content, params) }
+        runCatching { windowManager?.addView(content, params) }
             .onSuccess {
                 overlay = content
                 Log.d(TAG, "Overlay shown")
@@ -606,37 +528,47 @@ class FocusAccessibilityService : AccessibilityService() {
         val content = overlay ?: return
         overlayMessage = null
         overlay = null
-        runCatching { windows?.removeViewImmediate(content) }
+        runCatching { windowManager?.removeViewImmediate(content) }
             .onSuccess { Log.d(TAG, "Overlay removed") }
             .onFailure { t -> Log.e(TAG, "Failed to remove overlay", t) }
     }
 
+    private fun cancelAllTimers() {
+        for (runnable in timers.values) {
+            GuardRuntime.mainHandler.removeCallbacks(runnable)
+        }
+    }
+
     override fun onInterrupt() {
         Log.w(TAG, "FocusAccessibilityService interrupted")
-        cancelLockRetries()
-        cancelSensitiveSequence()
+        cancelAllTimers()
+        state = state.copy(
+            overlayVisible = false,
+            lockRetryCount = 0,
+            lockRetryScheduled = false,
+            trailingRefreshScheduled = false,
+            sensitiveSequenceActive = false,
+            sensitiveAttempts = 0
+        )
         removeOverlay()
     }
 
     override fun onDestroy() {
         Log.w(TAG, "FocusAccessibilityService destroyed")
-        cancelLockRetries()
-        cancelSensitiveSequence()
-        scheduleVisibleBoundary(null)
-        GuardRuntime.mainHandler.removeCallbacks(callCheck)
+        cancelAllTimers()
+        unregisterAudioModeListener()
         if (GuardRuntime.focusService === this) {
             GuardRuntime.focusService = null
             val app = applicationContext
             GuardRuntime.runPolicySafe(app, "focus-service-destroy") {
                 if (GuardRuntime.focusService == null) {
-                    // Zen is decoupled from AccessibilityService liveness: keep it while a mute window
-                    // is active (muteMessagesActive, not strictFocusActive: non-strict plans mute too).
-                    val muteActive = controller.snapshot().muteMessagesActive
-                    if (!muteActive) {
+                    val snapshot = controller.snapshot()
+                    if (!snapshot.muteMessagesActive) {
                         MessageQuietMode.reconcile(app, controller.store, muteActive = false)
                     } else {
                         Log.i(TAG, "Preserving MessageQuietMode across FocusAccessibilityService destroy (mute window active)")
                     }
+                    GuardHeartbeat.onAccessibilityDisconnected(app, snapshot)
                 }
             }
         }
@@ -646,20 +578,36 @@ class FocusAccessibilityService : AccessibilityService() {
                 .onFailure { Log.w(TAG, "Failed to unregister screenEvents", it) }
             screenReceiverRegistered = false
         }
+        if (packageReceiverRegistered) {
+            runCatching { unregisterReceiver(packageEvents) }
+                .onFailure { Log.w(TAG, "Failed to unregister packageEvents", it) }
+            packageReceiverRegistered = false
+        }
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "GuardPolicy"
-        private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
-        private val SYSTEM_CHROME_PACKAGES = setOf(SYSTEM_UI_PACKAGE, "android")
-        private const val EXEMPTION_CACHE_MS = 30_000L
-        private const val FRESH_WAKE_EVENT_MS = 300L
-        private const val LOCK_MIN_GAP_MS = 250L
-        private const val LOCK_RETRY_DELAY_MS = 285L
-        private const val HOME_TO_LOCK_DELAY_MS = 300L   // tune on a real device (HOME is key-injected, LOCK is direct)
-        private const val MAX_LOCK_RETRIES = 3
-        private const val BOUNDARY_GRACE_MS = 250L
-        private const val MIN_BOUNDARY_DELAY_MS = 250L
+        // Fallback TTL in case default dialer/SMS role changes without a package broadcast.
+        private const val PACKAGE_CACHE_FALLBACK_MS = 5L * 60_000L
+    }
+}
+
+/** Isolates API 31+ AudioManager.OnModeChangedListener so ART on API 29-30 never verifies it. */
+@android.annotation.TargetApi(31)
+private object Api31AudioMode {
+    fun register(
+        audio: AudioManager,
+        executor: java.util.concurrent.Executor,
+        onChanged: () -> Unit
+    ): Any {
+        val listener = AudioManager.OnModeChangedListener { _ -> onChanged() }
+        audio.addOnModeChangedListener(executor, listener)
+        return listener
+    }
+
+    fun unregister(audio: AudioManager, token: Any) {
+        val listener = token as? AudioManager.OnModeChangedListener ?: return
+        audio.removeOnModeChangedListener(listener)
     }
 }

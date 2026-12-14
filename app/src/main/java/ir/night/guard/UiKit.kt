@@ -1,12 +1,7 @@
-// Hyper Focus 0.3.7 — UiKit.kt (UI batch, part 1/5). UNCOMPILED.
-// Shared UI helpers used by all screens:
-//  heading / chip(text,tint) / accentCard / banner / meter / switchRow(+disabledReason)
-//  tabItem / durationText / dayLabel
-//  + 0.3.7: ChangeNote, outcomeMessage, changeLockReason, pendingStatusText,
-//    pendingLine, confirmDanger (5s countdown, no long-press).
 package ir.night.guard
 
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -15,6 +10,7 @@ import android.os.CountDownTimer
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -28,75 +24,144 @@ fun LinearLayout.addWrap(v: View) {
 }
 
 /** Title that TalkBack can jump to via headings navigation. */
-fun MainActivity.heading(value: String, size: Int = 28): TextView = label(value, size).also {
-    it.typeface = Typeface.DEFAULT_BOLD
+fun MainActivity.heading(value: String, size: Int = 24): TextView = label(value, size, palette.ink, bold = true).also {
+    it.setPadding(dp(2), dp(4), dp(2), dp(6))
     if (Build.VERSION.SDK_INT >= 28) it.setAccessibilityHeading(true)
 }
 
-/** Small pill. State is carried by the text/glyph, colour is only reinforcement. */
+/** Semantic status pill with optional leading pixel icon. State is carried by text + icon, reinforced by color. */
+fun MainActivity.statusPill(
+    text: String,
+    tint: Int,
+    containerTint: Int = palette.inset,
+    iconRes: Int? = null
+): LinearLayout = row().apply {
+    background = GradientDrawable().apply {
+        setColor(containerTint)
+        cornerRadius = dp(Radius.PILL).toFloat()
+        setStroke(dp(1), withAlpha(tint, if (palette.light) 0x55 else 0x66))
+    }
+    setPadding(dp(10), dp(4), dp(10), dp(4))
+    if (iconRes != null) {
+        addView(iconView(iconRes, 14, tint))
+        addView(hSpacer(5))
+    }
+    addView(TextView(context).apply {
+        this.text = text
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(tint)
+        textDirection = View.TEXT_DIRECTION_RTL
+    })
+}
+
+/** Small pill kept for compatibility. */
 fun MainActivity.chip(text: String, tint: Int): TextView = TextView(this).apply {
     this.text = text
-    textSize = 14f
+    textSize = 13f
     typeface = Typeface.DEFAULT_BOLD
     setTextColor(tint)
     textDirection = View.TEXT_DIRECTION_RTL
     setPadding(dp(10), dp(4), dp(10), dp(4))
     background = GradientDrawable().apply {
         setColor(palette.inset)
-        cornerRadius = dp(14).toFloat()
-        setStroke(dp(1), tint)
+        cornerRadius = dp(Radius.PILL).toFloat()
+        setStroke(dp(1), withAlpha(tint, 0x66))
     }
 }
 
-/** Card with a coloured 2dp outline, used for "current state" and warnings. */
-fun MainActivity.accentCard(accent: Int, content: LinearLayout.() -> Unit) {
+/** Card with a subtle coloured outline, used for current state and warnings. */
+fun MainActivity.accentCard(accent: Int, containerTint: Int = palette.surface, content: LinearLayout.() -> Unit) {
     body.addView(column().apply {
         background = GradientDrawable().apply {
-            setColor(palette.surface)
-            cornerRadius = dp(8).toFloat()
-            setStroke(dp(2), accent)
+            setColor(containerTint)
+            cornerRadius = dp(Radius.LG).toFloat()
+            setStroke(dp(1), withAlpha(accent, if (palette.light) 0x88 else 0xAA))
         }
-        setPadding(dp(14), dp(12), dp(14), dp(14))
+        setPadding(dp(Space.LG), dp(Space.MD), dp(Space.LG), dp(Space.LG))
         content()
-    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.MD) })
 }
 
 fun MainActivity.banner(
     message: String,
     tint: Int,
+    containerTint: Int = if (tint == palette.danger) palette.dangerContainer else palette.guardContainer,
+    iconRes: Int = R.drawable.ic_warn,
     actionTitle: String? = null,
     click: () -> Unit = {}
 ) {
     body.addView(column().apply {
         background = GradientDrawable().apply {
-            setColor(palette.surface)
-            cornerRadius = dp(8).toFloat()
-            setStroke(dp(2), tint)
+            setColor(containerTint)
+            cornerRadius = dp(Radius.LG).toFloat()
+            setStroke(dp(1), withAlpha(tint, if (palette.light) 0x66 else 0x88))
         }
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        addView(label("⚠  $message", 16, palette.ink))
-        if (actionTitle != null) addView(action(actionTitle) { click() })
-    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        setPadding(dp(Space.LG), dp(Space.MD), dp(Space.LG), dp(Space.MD))
+        addView(row().apply {
+            gravity = Gravity.TOP
+            addView(iconView(iconRes, 20, tint).apply {
+                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(3)
+            })
+            addView(hSpacer(10))
+            flex(label(message, 14, palette.ink, bold = false))
+        })
+        if (actionTitle != null) {
+            addView(spacer(Space.SM))
+            addView(action(actionTitle) { click() })
+        }
+    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(Space.MD) })
 }
 
-/** Continuous progress bar (filled from the start side, i.e. right in RTL). */
-fun MainActivity.meter(fraction: Float, tint: Int): LinearLayout = row().apply {
+/** Continuous rounded progress bar (filled from the start side, i.e. right in RTL). */
+fun MainActivity.meter(fraction: Float, tint: Int): FrameLayout = FrameLayout(this).apply {
     val f = fraction.coerceIn(0f, 1f)
-    setPadding(0, dp(8), 0, dp(4))
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    addView(View(context).apply { setBackgroundColor(tint) }, LinearLayout.LayoutParams(0, dp(8), f))
-    addView(View(context).apply { setBackgroundColor(palette.border) }, LinearLayout.LayoutParams(0, dp(8), 1f - f))
+    background = GradientDrawable().apply {
+        setColor(palette.inset)
+        cornerRadius = dp(Radius.PILL).toFloat()
+    }
+    val inner = row().apply {
+        if (f > 0f) {
+            addView(
+                View(context).apply {
+                    background = GradientDrawable().apply {
+                        setColor(tint)
+                        cornerRadius = dp(Radius.PILL).toFloat()
+                    }
+                },
+                LinearLayout.LayoutParams(0, dp(8), f)
+            )
+        }
+        if (f < 1f) {
+            addView(View(context), LinearLayout.LayoutParams(0, dp(8), 1f - f))
+        }
+    }
+    addView(inner, FrameLayout.LayoutParams(-1, dp(8)))
+}
+
+/** Theme-harmonized Switch tinting so Android's legacy teal never clashes with PixelTheme. */
+fun MainActivity.themeSwitch(sw: Switch, on: Boolean, enabled: Boolean) {
+    val thumbColor = when {
+        !enabled -> palette.subtle
+        on -> palette.accent
+        else -> palette.subtle
+    }
+    val trackColor = when {
+        !enabled -> palette.border
+        on -> withAlpha(palette.accent, if (palette.light) 0x55 else 0x66)
+        else -> palette.borderStrong
+    }
+    sw.thumbTintList = ColorStateList.valueOf(thumbColor)
+    sw.trackTintList = ColorStateList.valueOf(trackColor)
 }
 
 /**
- * One accessible row = label + subtitle + switch. The whole row is the touch target.
+ * One accessible row = label + subtitle + themed switch. The whole row is the touch target.
  *
  * A LOCKED row (enabled=false) is still tappable and explains itself via [disabledReason].
  * For TalkBack the node stays "enabled" when a reason exists, otherwise TalkBack refuses to
  * activate it and the user never hears why. The state is announced as "قفل‌شده".
- *
- * Do NOT use `enabled = canDisableMaster` for protection switches: loosening is a request now,
- * never a refusal. Lock only for [changeLockReason] (suspect clock).
  */
 fun MainActivity.switchRow(
     title: String,
@@ -104,7 +169,7 @@ fun MainActivity.switchRow(
     on: Boolean,
     enabled: Boolean,
     disabledReason: String?,
-    titleSize: Int = 18,
+    titleSize: Int = 17,
     click: () -> Unit
 ): LinearLayout {
     val locked = !enabled
@@ -114,17 +179,23 @@ fun MainActivity.switchRow(
         isClickable = false
         isFocusable = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        themeSwitch(this, on, enabled)
     }
     return row().apply {
         minimumHeight = dp(56)
-        setPadding(dp(4), dp(4), dp(4), dp(4))
+        setPadding(dp(2), dp(6), dp(2), dp(6))
         isClickable = true
         isFocusable = true
+        background = pressable(GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            cornerRadius = dp(Radius.SM).toFloat()
+        }, Radius.SM)
         contentDescription = listOfNotNull(title, subtitle, if (locked) "قفل‌شده" else null).joinToString("، ")
         flex(column().apply {
-            addView(label(title, titleSize, if (enabled) palette.ink else palette.subtle))
-            if (subtitle != null) addView(label(subtitle, 14, palette.subtle))
+            addView(label(title, titleSize, if (enabled) palette.ink else palette.subtle, bold = titleSize >= 17))
+            if (!subtitle.isNullOrBlank()) addView(label(subtitle, 13, palette.subtle, bold = false))
         })
+        addView(hSpacer(Space.SM))
         addView(sw)
         setOnClickListener { if (enabled) click() else disabledReason?.let { alert(it) } }
         setAccessibilityDelegate(object : View.AccessibilityDelegate() {
@@ -146,22 +217,43 @@ fun MainActivity.switchRow(
     }
 }
 
-fun MainActivity.tabItem(title: String, selected: Boolean, click: () -> Unit): TextView = TextView(this).apply {
-    text = title
-    textSize = 15f
+/** Material 3-inspired bottom navigation destination with active tonal pill & crisp pixel vector icon. */
+fun MainActivity.tabItem(
+    title: String,
+    iconRes: Int,
+    selected: Boolean,
+    click: () -> Unit
+): LinearLayout = column().apply {
     gravity = Gravity.CENTER
-    minimumHeight = dp(56)
-    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-    setTextColor(if (selected) palette.accent else palette.subtle)
-    background = GradientDrawable().apply {
-        setColor(if (selected) palette.inset else Color.TRANSPARENT)
-        cornerRadius = dp(8).toFloat()
-        if (selected) setStroke(dp(2), palette.accent)
-    }
+    minimumHeight = dp(62)
+    setPadding(dp(4), dp(6), dp(4), dp(6))
     isClickable = true
     isFocusable = true
     isSelected = selected
     contentDescription = if (selected) "$title، تب انتخاب‌شده" else "$title، تب"
+    background = pressable(GradientDrawable().apply {
+        setColor(Color.TRANSPARENT)
+        cornerRadius = dp(Radius.MD).toFloat()
+    }, Radius.MD)
+
+    val pill = FrameLayout(context).apply {
+        background = GradientDrawable().apply {
+            setColor(if (selected) palette.accentContainer else Color.TRANSPARENT)
+            cornerRadius = dp(Radius.PILL).toFloat()
+        }
+        addView(
+            iconView(iconRes, 20, if (selected) palette.accent else palette.subtle),
+            FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+        )
+    }
+    addView(pill, LinearLayout.LayoutParams(dp(56), dp(30)).apply { bottomMargin = dp(4) })
+    addView(TextView(context).apply {
+        text = title
+        textSize = 12.5f
+        gravity = Gravity.CENTER
+        typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        setTextColor(if (selected) palette.accent else palette.subtle)
+    })
     setOnClickListener { click() }
 }
 
@@ -214,7 +306,20 @@ fun outcomeMessage(outcome: ChangeOutcome?, note: ChangeNote?): String? = when (
 
 /** Non-null while filing/changing is blocked (suspect clock). Use as switchRow disabledReason. */
 fun ProtectionSnapshot.changeLockReason(): String? =
-    if (tamperLocked) "ساعت دستگاه مشکوک است؛ تغییرات فعلاً قفل‌اند." else null
+    if (tamperLocked) PolicyMessages.TAMPER_LOCKED else null
+
+/** Human-readable summary of a pending settings loosening request. */
+fun settingsPendingWhat(p: PendingChange.OfSettings): String {
+    val parts = ArrayList<String>()
+    if (p.base.masterEnabled && !p.target.masterEnabled) parts += "خاموش کردن محافظت کلی"
+    if (p.base.lockHoursStart != p.target.lockHoursStart || p.base.lockHoursEnd != p.target.lockHoursEnd) {
+        parts += "تغییر ساعت‌های قفل (${p.target.lockHoursStart} تا ${p.target.lockHoursEnd})"
+    }
+    if (p.base.rejectCalls && !p.target.rejectCalls) parts += "خاموش کردن رد تماس"
+    if (p.base.muteMessages && !p.target.muteMessages) parts += "خاموش کردن بی‌صدا کردن پیام‌ها"
+    if (!p.base.allowRepeatedCalls && p.target.allowRepeatedCalls) parts += "فعال کردن اجازهٔ تماس تکراری"
+    return if (parts.isEmpty()) "تغییر تنظیمات" else parts.joinToString("، ")
+}
 
 /** One-line status for a waiting request, shown under the switch it belongs to. */
 fun pendingStatusText(what: String, s: ProtectionSnapshot): String = buildString {
@@ -224,15 +329,25 @@ fun pendingStatusText(what: String, s: ProtectionSnapshot): String = buildString
     else if (!s.looseningWindowOpen) append(" الان پنجرهٔ اعمال بسته است (گارد یا اجرا).")
 }.fa()
 
-/** Pending status + immediate "cancel request" button. Add the result to a card. */
+/** Pending status container with pixel hourglass icon + immediate "cancel request" button. */
 fun MainActivity.pendingLine(
     text: String,
     cancelTitle: String = "لغو درخواست",
     tint: Int = palette.guard,
     onCancel: () -> Unit
 ): LinearLayout = column().apply {
-    setPadding(dp(4), dp(2), dp(4), dp(6))
-    addView(label("⏳  $text", 14, tint))
+    background = box(palette.guardContainer, Radius.MD, withAlpha(tint, 0x66))
+    setPadding(dp(Space.MD), dp(Space.MD), dp(Space.MD), dp(Space.MD))
+    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(Space.SM) }
+    addView(row().apply {
+        gravity = Gravity.TOP
+        addView(iconView(R.drawable.ic_hourglass, 18, tint).apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(2)
+        })
+        addView(hSpacer(Space.SM))
+        flex(label(text, 13, palette.ink, bold = false))
+    })
+    addView(spacer(Space.SM))
     addWrap(action2(cancelTitle) { onCancel() }.also { it.contentDescription = "$cancelTitle. $text" })
 }
 
@@ -240,8 +355,6 @@ fun MainActivity.pendingLine(
  * Separate confirmation step for dangerous changes (master off, strict plan off, ...).
  * The confirm button is disabled for [seconds] with a visible countdown (no long-press;
  * TalkBack announces when it becomes active).
- *
- * [deferred] = a loosening request will be filed (strict enabled), not an instant change.
  */
 fun MainActivity.confirmDanger(
     title: String,
@@ -283,14 +396,3 @@ fun MainActivity.confirmDanger(
     dangerDialog = dlg
     dlg.show()
 }
-
-// ───────────────────────── legacy bridges (0.3.6 screens) ─────────────────────────
-
-/**
- * LEGACY bridge for the 0.3.6 Home/Settings screens, which call toggle().
- * Thin wrapper over the 7-param switchRow (no subtitle, no lock reason).
- * The Opus UI parts 3–5 replace those screens — this bridge goes away with them.
- * Do NOT use in new code; use switchRow() directly.
- */
-fun MainActivity.toggle(title: String, on: Boolean, enabled: Boolean, click: () -> Unit): LinearLayout =
-    switchRow(title, null, on, enabled, null, click = click)
