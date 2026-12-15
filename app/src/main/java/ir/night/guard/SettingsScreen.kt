@@ -84,8 +84,11 @@ fun MainActivity.settings(s: ProtectionSnapshot) {
                     config.rejectCalls -> applyCalls()
                     roles?.isRoleAvailable(role) != true -> alert("مدیریت تماس روی این گوشی در دسترس نیست.")
                     !roles.isRoleHeld(role) -> {
-                        if (sensitiveBlocked) alert(PolicyMessages.SENSITIVE_LOCKED_ACTION)
-                        else safeStart(roles.createRequestRoleIntent(role))
+                        // Granting the role does not loosen any protection, so the request
+                        // is allowed even while sensitive protection is active. Blocking
+                        // it made this switch a dead end while a strict plan is enabled
+                        // (0.3.8 fix). The result is applied in onActivityResult.
+                        safeStartForResult(roles.createRequestRoleIntent(role), REQ_CALL_ROLE)
                     }
                     else -> {
                         val dlg = dialog()
@@ -215,4 +218,14 @@ private fun MainActivity.applySettingsUpdate(
     } else {
         change { controller.updateSettings(next, current) }
     }
+}
+
+/**
+ * Called from MainActivity.onActivityResult after the call-screening role request
+ * returns: if the role is now held, turn call rejection on. Turning it on is a
+ * tightening change, so it applies immediately (no 6-hour request).
+ */
+fun MainActivity.applyRejectCallsAfterRole() {
+    val current = controller.snapshot(persistClock = false).settings
+    if (!current.rejectCalls) applySettingsUpdate(current, current.copy(rejectCalls = true))
 }

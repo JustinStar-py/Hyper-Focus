@@ -2,6 +2,7 @@ package ir.night.guard
 
 import android.animation.ValueAnimator
 import android.app.*
+import android.app.role.RoleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -546,6 +547,11 @@ class MainActivity : Activity() {
         runCatching { startActivity(intent) }.onFailure { showSnackbar("این گزینه روی گوشی در دسترس نیست.") }
     }
 
+    fun safeStartForResult(intent: Intent, requestCode: Int) {
+        runCatching { startActivityForResult(intent, requestCode) }
+            .onFailure { showSnackbar("این گزینه روی گوشی در دسترس نیست.") }
+    }
+
     fun dialog() = AlertDialog.Builder(
         this,
         if (palette.light) android.R.style.Theme_Material_Light_Dialog_Alert
@@ -578,7 +584,22 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CALL_ROLE) {
+            val roles = getSystemService(RoleManager::class.java)
+            if (roles?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true) {
+                applyRejectCallsAfterRole()
+            } else {
+                showSnackbar("نقش مدیریت تماس داده نشد؛ رد تماس روشن نشد.")
+            }
+        }
+    }
+
     companion object {
         private val EASE_OUT = PathInterpolator(0.2f, 0f, 0f, 1f)
+
+        /** Request code for the call-screening role request (see SettingsScreen). */
+        const val REQ_CALL_ROLE = 24
     }
 }

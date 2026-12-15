@@ -291,8 +291,11 @@ class PolicyCoordinator(
     }
 
     /**
-     * Dynamically resolves OEM-specific Settings, package installer, uninstaller, and permission
-     * controller packages via PackageManager to augment [PlanEngine.SENSITIVE_BLOCKED_PACKAGES].
+     * Dynamically resolves OEM-specific Settings, package installer, and uninstaller
+     * packages via PackageManager to augment [PlanEngine.SENSITIVE_BLOCKED_PACKAGES].
+     *
+     * The permission-controller packages are excluded on purpose: the system
+     * permission/role dialogs live there (see PlanEngine.SENSITIVE_BLOCKED_PACKAGES).
      */
     fun resolveDynamicSensitivePackages(): Set<String> {
         val pm = appContext.packageManager
@@ -309,7 +312,13 @@ class PolicyCoordinator(
                 "application/vnd.android.package-archive"
             )
         )
-        val excluded = setOf(appContext.packageName, "android", "com.android.systemui")
+        val excluded = setOf(
+            appContext.packageName,
+            "android",
+            "com.android.systemui",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller"
+        )
         for (intent in intents) {
             runCatching {
                 resolveDefaultActivity(pm, intent)?.activityInfo?.packageName?.let { pkg ->

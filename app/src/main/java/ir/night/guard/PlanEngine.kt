@@ -275,8 +275,13 @@ data class ProtectionSnapshot(
 object PlanEngine {
     /**
      * Packages blocked whenever sensitive protection is active: system Settings, Play Store,
-     * package installers, and permission controllers. Augmented at runtime by dynamic intent
+     * package installers, and the MIUI security apps. Augmented at runtime by dynamic intent
      * resolution in PolicyCoordinator.resolveDynamicSensitivePackages().
+     *
+     * The permission-controller packages are intentionally NOT blocked: the system
+     * permission/role dialogs live there, and the app itself needs them (call-screening role
+     * request, runtime permission dialogs). Blocking them made the call-rejection switch a
+     * dead end — the role screen was sent home the moment it appeared (0.3.8 fix).
      */
     val SENSITIVE_BLOCKED_PACKAGES = setOf(
         "com.android.settings",
@@ -286,9 +291,7 @@ object PlanEngine {
         "com.samsung.android.packageinstaller",
         "com.miui.packageinstaller",
         "com.miui.securitycenter",
-        "com.lbe.security.miui",
-        "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller"
+        "com.lbe.security.miui"
     )
 
     fun evaluate(
