@@ -88,7 +88,7 @@ fun MainActivity.settings(s: ProtectionSnapshot) {
                         // is allowed even while sensitive protection is active. Blocking
                         // it made this switch a dead end while a strict plan is enabled
                         // (0.3.8 fix). The result is applied in onActivityResult.
-                        safeStartForResult(roles.createRequestRoleIntent(role), REQ_CALL_ROLE)
+                        safeStartForResult(roles.createRequestRoleIntent(role), MainActivity.REQ_CALL_ROLE)
                     }
                     else -> {
                         val dlg = dialog()
