@@ -1,0 +1,77 @@
+name: Desktop Lockfiles Bootstrap
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - 'desktop/Cargo.toml'
+      - 'desktop/crates/**/Cargo.toml'
+      - 'desktop/src-tauri/Cargo.toml'
+      - 'desktop/ui/package.json'
+      - '.github/workflows/desktop-lockfiles.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  generate-lockfiles:
+    name: Generate Cargo.lock and package-lock.json
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check if lockfile generation is needed
+        id: check
+        shell: pwsh
+        run: |
+          Write-Host "Generating fresh lockfiles for event: ${{ github.event_name }}"
+          "run=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Set up Node.js 24
+        if: steps.check.outputs.run == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Set up Rust stable toolchain
+        if: steps.check.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Generate desktop/Cargo.lock
+        if: steps.check.outputs.run == 'true'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          if (Test-Path "Cargo.lock") { Remove-Item -Force "Cargo.lock" }
+          cargo generate-lockfile
+
+      - name: Generate desktop/ui/package-lock.json
+        if: steps.check.outputs.run == 'true'
+        working-directory: desktop/ui
+        shell: pwsh
+        run: |
+          if (Test-Path "package-lock.json") { Remove-Item -Force "package-lock.json" }
+          npm install --package-lock-only --no-audit --no-fund
+
+      - name: Stage lockfiles for upload
+        if: steps.check.outputs.run == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "lockfiles-out" | Out-Null
+          Copy-Item "desktop/Cargo.lock" "lockfiles-out/Cargo.lock"
+          Copy-Item "desktop/ui/package-lock.json" "lockfiles-out/package-lock.json"
+
+      - name: Upload HyperFocus-Desktop-Lockfiles artifact
+        if: steps.check.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Desktop-Lockfiles
+          path: lockfiles-out/
+          if-no-files-found: error
+          retention-days: 14

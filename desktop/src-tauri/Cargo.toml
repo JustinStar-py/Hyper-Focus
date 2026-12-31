@@ -1,0 +1,24 @@
+[package]
+name = "hyperfocus-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hyper Focus Desktop v0.0.1 Proof of Concept (Tauri v2 + Native Win32 Hybrid B+)"
+
+[lib]
+name = "hyperfocus_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "hyper-focus"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+hyperfocus-core = { path = "../crates/hyperfocus-core" }
+hyperfocus-win32 = { path = "../crates/hyperfocus-win32" }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true

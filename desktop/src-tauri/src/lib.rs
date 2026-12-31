@@ -1,0 +1,119 @@
+mod benchmark;
+mod commands;
+mod lifecycle;
+mod state;
+mod tray;
+
+use crate::lifecycle::open_or_focus_dashboard;
+use crate::state::AppState;
+use crate::tray::setup_tray;
+use hyperfocus_core::ExportFormat;
+use hyperfocus_win32::{pick_save_report_path_in_process, SingleInstanceLock};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tauri::{Manager, RunEvent};
+
+/// Handles the short-lived out-of-process `--internal-save-dialog <csv|json> <default_name>`
+/// invocation before acquiring the single-instance lock or initializing Tauri.
+fn maybe_run_internal_save_dialog(args: &[String]) -> bool {
+    if args.get(1).map(String::as_str) != Some("--internal-save-dialog") {
+        return false;
+    }
+    let format = match args.get(2).map(String::as_str) {
+        Some("csv") => ExportFormat::Csv,
+        Some("json") => ExportFormat::Json,
+        _ => std::process::exit(2),
+    };
+    let default_name = args
+        .get(3)
+        .map(String::as_str)
+        .unwrap_or("hyperfocus-poc-benchmark.json");
+
+    match pick_save_report_path_in_process(format, default_name) {
+        Ok(Some(path)) => {
+            use std::io::Write;
+            println!("{}", path.to_string_lossy());
+            let _ = std::io::stdout().flush();
+            true
+        }
+        Ok(None) => true,
+        Err(_) => std::process::exit(1),
+    }
+}
+
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    if maybe_run_internal_save_dialog(&args) {
+        return;
+    }
+
+    let launched_in_background = args.iter().any(|a| a == "--background");
+
+    let instance_lock = match SingleInstanceLock::acquire() {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            // Another instance is already running; exit cleanly without spawning duplicate tray/process.
+            return;
+        }
+        Err(_) => None,
+    };
+
+    let app_state = AppState::new(launched_in_background, instance_lock);
+
+    let app = tauri::Builder::default()
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            commands::get_diagnostics,
+            commands::run_memory_probe,
+            commands::set_foreground_monitoring,
+            commands::trigger_focus_overlay,
+            commands::start_benchmark,
+            commands::cancel_benchmark,
+            commands::get_benchmark_report,
+            commands::export_report,
+            commands::get_diagnostic_logs,
+            commands::build_clipboard_summary,
+        ])
+        .setup(move |app| {
+            setup_tray(app)?;
+
+            // When launched with --background, start directly in tray-only mode
+            // without creating any WebView2 window, and take one bounded startup idle CPU sample.
+            if launched_in_background {
+                let handle = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("hf-startup-idle-cpu".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        let st = handle.state::<AppState>();
+                        if let Some(cpu) =
+                            st.sample_tray_idle_cpu_window(Duration::from_secs(10), true)
+                        {
+                            st.log(
+                                "INFO",
+                                "cpu",
+                                format!("مصرف CPU بیکار اولیه در حالت Tray ثبت شد: {cpu:.2}%."),
+                            );
+                        }
+                    })
+                    .ok();
+            } else if let Err(err) = open_or_focus_dashboard(app.handle(), None) {
+                app.state::<AppState>().log("ERROR", "lifecycle", err);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Hyper Focus Desktop PoC");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            let state = app_handle.state::<AppState>();
+            if !state.explicit_exit.load(Ordering::SeqCst) {
+                // Keep Rust host and tray alive when the dashboard window is destroyed.
+                api.prevent_exit();
+            } else {
+                state.prepare_shutdown();
+            }
+        }
+    });
+}

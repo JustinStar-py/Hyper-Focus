@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-capability",
+  "description": "Minimal capability for the on-demand Hyper Focus Desktop PoC dashboard window.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default"
+  ]
+}

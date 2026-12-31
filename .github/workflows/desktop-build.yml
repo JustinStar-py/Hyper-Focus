@@ -1,0 +1,313 @@
+name: Build Hyper Focus Desktop (PoC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-build.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-ci:
+    name: Frontend Checks, Tests, Preview & Screenshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify package-lock.json exists
+        shell: bash
+        run: |
+          if [ ! -f desktop/ui/package-lock.json ]; then
+            echo "::error::desktop/ui/package-lock.json is missing. Download HyperFocus-Desktop-Lockfiles from the Desktop Lockfiles Bootstrap workflow and commit both lockfiles."
+            exit 1
+          fi
+
+      - name: Set up Node.js 24 with npm cache
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: desktop/ui/package-lock.json
+
+      - name: Install frontend dependencies (npm ci)
+        working-directory: desktop/ui
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript type check
+        working-directory: desktop/ui
+        run: npm run check:ts
+
+      - name: Svelte validation (svelte-check)
+        working-directory: desktop/ui
+        run: npm run check:svelte
+
+      - name: Frontend unit tests (Vitest)
+        working-directory: desktop/ui
+        run: npm run test:unit
+
+      - name: Build production frontend and verify mock exclusion
+        working-directory: desktop/ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build:prod
+          if grep -R "__HYPERFOCUS_PREVIEW_MOCK_ONLY__" dist/; then
+            echo "::error::Mock adapter leaked into production frontend bundle!"
+            exit 1
+          fi
+          echo "Verified: mock adapter is completely excluded from production bundle."
+
+      - name: Build browser-compatible UI preview bundle
+        working-directory: desktop/ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build:preview
+          cp ../scripts/preview-server.mjs dist-preview/preview-server.mjs
+          cat <<'EOF' > dist-preview/README-PREVIEW.txt
+          Hyper Focus Desktop v0.0.2 — Browser UI Preview (Demonstration Data Only)
+
+          Run locally with Node.js (zero third-party dependencies required):
+            node preview-server.mjs
+
+          Then open in Chrome:
+            http://127.0.0.1:4173
+          EOF
+
+      - name: Install Playwright Chromium for screenshot verification
+        working-directory: desktop/ui
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright Persian RTL screenshot tests
+        working-directory: desktop/ui
+        run: npm run test:e2e
+
+      - name: Upload HyperFocus-Desktop-UI-Preview artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Desktop-UI-Preview
+          path: desktop/ui/dist-preview/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload HyperFocus-Desktop-Screenshots artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Desktop-Screenshots
+          path: desktop/ui/test-results/screenshots/
+          if-no-files-found: error
+          retention-days: 14
+
+  rust-core-linux:
+    name: Rust Format, Clippy & Core Unit Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify Cargo.lock exists
+        shell: bash
+        run: |
+          if [ ! -f desktop/Cargo.lock ]; then
+            echo "::error::desktop/Cargo.lock is missing. Download HyperFocus-Desktop-Lockfiles from the Desktop Lockfiles Bootstrap workflow and commit both lockfiles."
+            exit 1
+          fi
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop -> target'
+
+      - name: Check Rust formatting
+        working-directory: desktop
+        run: cargo fmt --all -- --check
+
+      - name: Cargo check (core + win32 stubs)
+        working-directory: desktop
+        run: cargo check --locked -p hyperfocus-core -p hyperfocus-win32 --all-targets
+
+      - name: Clippy lint (core + win32 stubs)
+        working-directory: desktop
+        run: cargo clippy --locked -p hyperfocus-core -p hyperfocus-win32 --all-targets -- -D warnings
+
+      - name: Run Rust core unit tests
+        working-directory: desktop
+        run: cargo test --locked -p hyperfocus-core -p hyperfocus-win32
+
+  windows-build:
+    name: Windows x64 Checks, Release Build, NSIS & Portable
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify lockfiles exist
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "desktop/Cargo.lock") -or -not (Test-Path "desktop/ui/package-lock.json")) {
+            Write-Error "Missing desktop/Cargo.lock or desktop/ui/package-lock.json. Download HyperFocus-Desktop-Lockfiles and commit them first."
+            exit 1
+          }
+
+      - name: Set up Node.js 24 with npm cache
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: desktop/ui/package-lock.json
+
+      - name: Set up Rust stable toolchain (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'desktop -> target'
+
+      - name: Install frontend dependencies (npm ci)
+        working-directory: desktop/ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Build production frontend
+        working-directory: desktop/ui
+        shell: pwsh
+        run: |
+          npm run build:prod
+          $leaked = Get-ChildItem -Path "dist" -Recurse -File | Select-String -Pattern "__HYPERFOCUS_PREVIEW_MOCK_ONLY__" -ErrorAction SilentlyContinue
+          if ($leaked) {
+            Write-Error "Mock adapter sentinel found in production dist!"
+            exit 1
+          }
+
+      - name: Check Rust formatting
+        working-directory: desktop
+        run: cargo fmt --all -- --check
+
+      - name: Cargo check full Windows workspace
+        working-directory: desktop
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Clippy full Windows workspace
+        working-directory: desktop
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Rust unit tests on Windows
+        working-directory: desktop
+        run: cargo test --locked --workspace
+
+      - name: Build Windows x64 Release and NSIS Installer
+        working-directory: desktop/src-tauri
+        shell: pwsh
+        run: |
+          ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis -- --locked
+
+      - name: Package Portable ZIP and generate SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "release-out\setup", "release-out\portable", "release-out\checksums", "portable-staging" | Out-Null
+
+          $exePath = "desktop\target\release\hyper-focus.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Expected binary not found at $exePath"
+            exit 1
+          }
+
+          $nsisSetup = Get-ChildItem -Path "desktop\target\release\bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $nsisSetup) {
+            Write-Error "NSIS setup executable not found in desktop/target/release/bundle/nsis"
+            exit 1
+          }
+
+          $setupDest = "release-out\setup\HyperFocus-Desktop-0.0.2-x64-setup.exe"
+          Copy-Item -Force $nsisSetup.FullName $setupDest
+
+          Copy-Item -Force $exePath "portable-staging\hyper-focus.exe"
+          @"
+          Hyper Focus Desktop v0.0.2 (Proof of Concept — Portable Windows x64)
+
+          Requirements:
+          - Windows 10 (22H2+ recommended) or Windows 11 x64
+          - Microsoft Edge WebView2 Evergreen Runtime (preinstalled on Windows 11 and most Windows 10 systems)
+
+          Usage:
+          - Normal launch (opens dashboard):
+              hyper-focus.exe
+          - Tray-only background launch (zero WebView2 at startup):
+              hyper-focus.exe --background
+
+          Note:
+          - Closing the dashboard destroys WebView2 while keeping the Rust backend and system tray running.
+          - Use the system tray menu "خروج کامل" to terminate the application completely.
+          "@ | Out-File -Encoding utf8 "portable-staging\README-PORTABLE.txt"
+
+          $portableZip = "release-out\portable\HyperFocus-Desktop-0.0.2-portable-x64.zip"
+          Compress-Archive -Path "portable-staging\*" -DestinationPath $portableZip -Force
+
+          $setupInfo = Get-Item $setupDest
+          $portableInfo = Get-Item $portableZip
+          $setupHash = (Get-FileHash -Path $setupDest -Algorithm SHA256).Hash.ToLowerInvariant()
+          $portableHash = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $setupMb = [Math]::Round($setupInfo.Length / 1MB, 2)
+          $portableMb = [Math]::Round($portableInfo.Length / 1MB, 2)
+
+          @"
+          $setupHash  HyperFocus-Desktop-0.0.2-x64-setup.exe
+          $portableHash  HyperFocus-Desktop-0.0.2-portable-x64.zip
+
+          # Artifact Sizes:
+          # HyperFocus-Desktop-0.0.2-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
+          # HyperFocus-Desktop-0.0.2-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
+          "@ | Out-File -Encoding utf8 "release-out\checksums\SHA256SUMS.txt"
+
+          Write-Host "Setup size: $setupMb MB | Portable ZIP size: $portableMb MB"
+
+      - name: Upload HyperFocus-Desktop-Setup-x64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Desktop-Setup-x64
+          path: release-out/setup/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload HyperFocus-Desktop-Portable-x64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Desktop-Portable-x64
+          path: release-out/portable/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload HyperFocus-Desktop-Checksums artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Desktop-Checksums
+          path: release-out/checksums/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
