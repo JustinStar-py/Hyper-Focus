@@ -152,6 +152,26 @@ export type PlanType = 'PHONE_LOCK' | 'APP_LOCK';
 export type PlanState = 'OFF' | 'SCHEDULED' | 'GUARD' | 'ACTIVE';
 export type ChangeOutcome = 'APPLIED' | 'REQUESTED' | 'PARTIAL';
 export type ThemeMode = 'dark' | 'light';
+export type AppCandidateSource = 'running' | 'installed' | 'suggested';
+export type EnforcementMode = 'none' | 'app_block' | 'normal_focus' | 'strict_focus';
+
+export interface DesktopAppCandidate {
+  executableName: string;
+  displayLabel: string;
+  source: AppCandidateSource;
+}
+
+export interface EnforcementStatus {
+  activeMode: EnforcementMode;
+  strictLockActive: boolean;
+  overlayVisible: boolean;
+  enforcementHookActive: boolean;
+  systemEventsListening: boolean;
+  enforcedApps: string[];
+  blockedAttemptsCount: number;
+  lastBlockedApp: string | null;
+  trayExitLocked: boolean;
+}
 
 export interface Plan {
   id: string;
@@ -260,6 +280,7 @@ export interface DesktopPolicyOverview {
   failOpenProblem: string | null;
   storageDirLabel: string;
   ui: UiPreferences;
+  enforcement: EnforcementStatus;
 }
 
 export interface PolicyMutationResult {
@@ -280,6 +301,7 @@ export interface BackendAdapter extends BackendSubscriptions {
   readonly isPreviewMock: boolean;
   // v0.1.0 Policy, Plans, Timer & Settings
   getPolicyState(): Promise<DesktopPolicyOverview>;
+  listDesktopApps(): Promise<DesktopAppCandidate[]>;
   reconcilePolicy(): Promise<DesktopPolicyOverview>;
   savePlan(plan: Plan, original: Plan | null): Promise<PolicyMutationResult>;
   deletePlan(plan: Plan): Promise<PolicyMutationResult>;

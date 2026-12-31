@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-pub const APP_VERSION: &str = "0.1.0";
+pub const APP_VERSION: &str = "0.2.0";
 pub const MAX_BENCHMARK_CYCLES: u32 = 50;
 pub const MAX_DIAGNOSTIC_LOG_ENTRIES: usize = 50;
 

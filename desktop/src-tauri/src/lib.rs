@@ -1,5 +1,6 @@
 mod benchmark;
 mod commands;
+mod enforcer;
 mod lifecycle;
 mod scheduler;
 mod state;
@@ -64,6 +65,7 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::get_policy_state,
+            commands::list_desktop_apps,
             commands::reconcile_policy,
             commands::save_plan,
             commands::delete_plan,
@@ -85,10 +87,19 @@ pub fn run() {
         .setup(move |app| {
             setup_tray(app)?;
 
+            // Start event-driven Win32 enforcement hook + WM_TIMECHANGE/WM_POWERBROADCAST listener.
+            let st = app.state::<AppState>();
+            st.enforcer.start_listeners(app.handle().clone());
+
+            // Engage enforcement immediately on startup before opening any WebView window if a
+            // strict plan or one-shot timer is already active across restart.
+            let startup_ov = st.reconcile_policy("startup");
+            st.enforcer
+                .sync_with_snapshot(app.handle(), &startup_ov.snapshot);
+            crate::tray::sync_tray_tooltip(app.handle(), &startup_ov);
+
             // Start the event-driven next-boundary scheduler (0% CPU when idle).
-            app.state::<AppState>()
-                .scheduler
-                .start(app.handle().clone());
+            st.scheduler.start(app.handle().clone());
 
             if launched_in_background {
                 let handle = app.handle().clone();

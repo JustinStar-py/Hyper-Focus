@@ -8,15 +8,20 @@ describe('Browser preview mock adapter', () => {
 
     const diag = await backend.getDiagnostics();
     expect(diag.isPreviewMock).toBe(true);
-    expect(diag.appVersion).toBe('0.1.0');
+    expect(diag.appVersion).toBe('0.2.0');
     expect(diag.targetEvaluations.length).toBeGreaterThanOrEqual(7);
     expect(diag.targetEvaluations.every((t) => t.status === 'untested')).toBe(true);
   });
 
-  it('supports v0.1.0 policy overview, 6h delayed loosening, timer, and theme preferences', async () => {
+  it('supports v0.2.0 policy overview, app catalog, 6h delayed loosening, timer, and theme preferences', async () => {
     const overview = await backend.getPolicyState();
-    expect(overview.appVersion).toBe('0.1.0');
+    expect(overview.appVersion).toBe('0.2.0');
     expect(overview.plans.length).toBeGreaterThanOrEqual(2);
+    expect(overview.enforcement.enforcementHookActive).toBe(true);
+    expect(overview.enforcement.systemEventsListening).toBe(true);
+
+    const catalog = await backend.listDesktopApps();
+    expect(catalog.some((a) => a.executableName === 'discord.exe')).toBe(true);
 
     const strictPlan = overview.plans.find((p) => p.strict)!;
     const req = await backend.deletePlan(strictPlan);

@@ -24,9 +24,11 @@ pub fn sync_tray_tooltip(app: &AppHandle, overview: &DesktopPolicyOverview) {
     let tooltip = if s.timer_active {
         let mins = (s.timer_remaining_ms + 59_999) / 60_000;
         format!(
-            "هایپرفوکوس — تایمر تمرکز ({} دقیقه باقی‌مانده)",
+            "هایپرفوکوس — قفل تایمر سخت‌گیر ({} دقیقه باقی‌مانده)",
             to_persian_digits(&mins.to_string())
         )
+    } else if s.strict_phone_lock_active {
+        "هایپرفوکوس — قفل تمام‌صفحه سخت‌گیر فعال".to_string()
     } else if !s.active_plans.is_empty() {
         format!(
             "هایپرفوکوس — {} طرح فعال",
@@ -35,9 +37,9 @@ pub fn sync_tray_tooltip(app: &AppHandle, overview: &DesktopPolicyOverview) {
     } else if s.guard_active || s.lock_hours_guard_active {
         "هایپرفوکوس — در دوره گارد".to_string()
     } else if s.settings.master_enabled {
-        "هایپرفوکوس — محافظت آماده (نسخه ۰.۱.۰)".to_string()
+        "هایپرفوکوس — محافظت آماده (نسخه ۰.۲.۰)".to_string()
     } else {
-        "هایپرفوکوس — غیرفعال (نسخه ۰.۱.۰)".to_string()
+        "هایپرفوکوس — غیرفعال (نسخه ۰.۲.۰)".to_string()
     };
     let _ = tray.set_tooltip(Some(&tooltip));
 }
@@ -72,7 +74,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     )?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("هایپرفوکوس — نسخه ۰.۱.۰")
+        .tooltip("هایپرفوکوس — نسخه ۰.۲.۰")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -110,6 +112,9 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                 }
             }
             MENU_OVERLAY => {
+                if app.state::<AppState>().enforcer.is_strict_full_lock_active() {
+                    return;
+                }
                 let app_handle = app.clone();
                 std::thread::Builder::new()
                     .name("hf-tray-overlay".to_string())
@@ -158,6 +163,19 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             }
             MENU_EXIT => {
                 let st = app.state::<AppState>();
+                if st.enforcer.is_tray_exit_locked() {
+                    st.log(
+                        "WARN",
+                        "enforcement",
+                        "تلاش برای خروج کامل در زمان تمرکز سخت‌گیر مسدود شد.",
+                    );
+                    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                        let _ = tray.set_tooltip(Some(
+                            "هایپرفوکوس — خروج در زمان تمرکز سخت‌گیر قفل است",
+                        ));
+                    }
+                    return;
+                }
                 st.prepare_shutdown();
                 app.exit(0);
             }

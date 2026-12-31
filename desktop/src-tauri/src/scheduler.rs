@@ -64,7 +64,9 @@ impl BoundaryScheduler {
                 return;
             }
 
-            let overview = state.reconcile_policy("boundary");
+            let mut overview = state.reconcile_policy("boundary");
+            state.enforcer.sync_with_snapshot(&app, &overview.snapshot);
+            overview.enforcement = state.enforcer.status();
             sync_tray_tooltip(&app, &overview);
             if state.dashboard_open.load(Ordering::SeqCst) {
                 let _ = app.emit("hf:policy-updated", &overview);

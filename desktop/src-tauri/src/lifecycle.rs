@@ -40,10 +40,16 @@ pub fn open_or_focus_dashboard(
     }
     let _guard = OpeningGuard(&state);
 
+    if state.enforcer.is_strict_full_lock_active()
+        && !state.benchmark_running.load(Ordering::SeqCst)
+    {
+        return Err("در زمان قفل تمام‌صفحه سخت‌گیر، باز کردن داشبورد غیرفعال است.".to_string());
+    }
+
     let start = Instant::now();
     let window =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-            .title("هایپرفوکوس — نسخه ۰.۱.۰")
+            .title("هایپرفوکوس — نسخه ۰.۲.۰")
             .inner_size(1160.0, 790.0)
             .min_inner_size(880.0, 620.0)
             .center()

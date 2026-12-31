@@ -1,5 +1,7 @@
 <script lang="ts">
-  import type { Plan, PlanType } from '../contracts/types';
+  import { onMount } from 'svelte';
+  import { backend } from '../api';
+  import type { DesktopAppCandidate, Plan, PlanType } from '../contracts/types';
   import {
     computeWindowSpanMinutes,
     formatDurationPersian,
@@ -17,7 +19,48 @@
 
   let { initialPlan, busy = false, onSave, onCancel }: Props = $props();
 
-  const SUGGESTED_APPS = ['discord.exe', 'steam.exe', 'telegram.exe', 'chrome.exe', 'msedge.exe'];
+  let appCatalog = $state<DesktopAppCandidate[]>([]);
+  let appSearch = $state('');
+  let loadingCatalog = $state(false);
+
+  async function refreshAppCatalog() {
+    loadingCatalog = true;
+    try {
+      appCatalog = await backend.listDesktopApps();
+    } catch {
+      appCatalog = [];
+    } finally {
+      loadingCatalog = false;
+    }
+  }
+
+  onMount(() => {
+    void refreshAppCatalog();
+  });
+
+  let filteredCatalog = $derived.by(() => {
+    const q = appSearch.trim().toLowerCase();
+    if (!q) return appCatalog;
+    return appCatalog.filter(
+      (a) =>
+        a.executableName.toLowerCase().includes(q) || a.displayLabel.toLowerCase().includes(q),
+    );
+  });
+
+  function sourceLabelFa(source: DesktopAppCandidate['source']): string {
+    if (source === 'running') return 'در حال اجرا';
+    if (source === 'installed') return 'نصب‌شده';
+    return 'پیشنهادی';
+  }
+
+  function toggleCatalogApp(exe: string) {
+    if (packages.includes(exe)) {
+      packages = packages.filter((p) => p !== exe);
+    } else {
+      packages = [...packages, exe].sort();
+    }
+    validationError = null;
+  }
 
   let name = $state('');
   let planType = $state<PlanType>('PHONE_LOCK');
@@ -295,13 +338,29 @@
 
   {#if planType === 'APP_LOCK'}
     <div class="field">
-      <span>برنامه‌های منتخب (نام فایل اجرایی)</span>
+      <div class="field-head">
+        <span>انتخاب برنامه‌های مسدودشونده (از برنامه‌های فعال، نصب‌شده یا دستی)</span>
+        <button
+          type="button"
+          class="link-btn"
+          disabled={loadingCatalog}
+          onclick={refreshAppCatalog}
+        >
+          {loadingCatalog ? 'در حال اسکن...' : 'به‌روزرسانی فهرست برنامه‌ها'}
+        </button>
+      </div>
+
       <div class="app-add-row">
+        <input
+          type="text"
+          bind:value={appSearch}
+          placeholder="جستجو بین برنامه‌ها (مثلاً discord یا chrome)..."
+        />
         <input
           type="text"
           dir="ltr"
           bind:value={appInput}
-          placeholder="discord.exe"
+          placeholder="یا نام فایل دستی: app.exe"
           onkeydown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -314,24 +373,31 @@
           class="btn btn-secondary"
           onclick={() => addExecutable(appInput)}
         >
-          افزودن
+          افزودن دستی
         </button>
       </div>
 
-      <div class="quick-apps">
-        {#each SUGGESTED_APPS as sug (sug)}
-          {#if !packages.includes(sug)}
+      {#if filteredCatalog.length > 0}
+        <div class="catalog-grid">
+          {#each filteredCatalog.slice(0, 18) as item (item.executableName)}
+            {@const checked = packages.includes(item.executableName)}
             <button
               type="button"
-              class="suggestion-chip"
-              dir="ltr"
-              onclick={() => addExecutable(sug)}
+              class="catalog-item"
+              class:checked
+              onclick={() => toggleCatalogApp(item.executableName)}
             >
-              + {sug}
+              <span class="cat-main">
+                <strong>{item.displayLabel}</strong>
+                <code dir="ltr">{item.executableName}</code>
+              </span>
+              <span class="cat-src" class:src-run={item.source === 'running'}>
+                {sourceLabelFa(item.source)}
+              </span>
             </button>
-          {/if}
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
 
       {#if packages.length > 0}
         <div class="selected-apps">
@@ -567,28 +633,80 @@
     flex: 1;
   }
 
-  .quick-apps,
   .selected-apps {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-top: 4px;
+    margin-top: 6px;
   }
 
-  .suggestion-chip {
+  .catalog-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    max-height: 210px;
+    overflow-y: auto;
+    padding: 4px 2px;
+  }
+
+  .catalog-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
     background: var(--code-bg);
-    border: 1px dashed var(--border-strong);
-    color: var(--subtle);
-    border-radius: var(--radius-pill);
-    padding: 3px 10px;
-    font-size: 12px;
-    font-family: var(--font-mono);
+    color: var(--ink);
+    text-align: start;
     cursor: pointer;
+    transition: border-color var(--transition-fast), background var(--transition-fast);
   }
 
-  .suggestion-chip:hover {
-    color: var(--accent);
+  .catalog-item:hover {
+    border-color: var(--border-strong);
+  }
+
+  .catalog-item.checked {
+    background: var(--accent-container);
     border-color: var(--accent);
+  }
+
+  .cat-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .cat-main strong {
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cat-main code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cat-src {
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: var(--radius-pill);
+    background: var(--inset);
+    color: var(--subtle);
+    flex-shrink: 0;
+  }
+
+  .cat-src.src-run {
+    background: var(--success-container);
+    color: var(--success);
   }
 
   .app-chip {
