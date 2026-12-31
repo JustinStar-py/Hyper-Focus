@@ -4,9 +4,9 @@
   "version": "0.0.1",
   "identifier": "io.github.justinstar-py.hyperfocus.desktop",
   "build": {
-    "beforeDevCommand": "npm --prefix ../ui run dev:tauri",
+    "beforeDevCommand": "npm --prefix ui run dev:tauri",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm --prefix ../ui run build:prod",
+    "beforeBuildCommand": "npm --prefix ui run build:prod",
     "frontendDist": "../ui/dist"
   },
   "app": {
