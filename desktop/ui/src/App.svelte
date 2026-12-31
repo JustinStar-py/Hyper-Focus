@@ -595,7 +595,10 @@
             </div>
             <div>
               <dt>
-                حافظه اولیه در حالت Tray (<code class="ltr-inline" dir="ltr">--background</code>)
+                حافظه اولیه در حالت Tray
+                <bdi dir="ltr" class="ltr-paren">
+                  (<code class="ltr-inline" dir="ltr">--background</code>)
+                </bdi>
               </dt>
               <dd>
                 {#if diag.initialTrayMemory}
@@ -606,7 +609,10 @@
               </dd>
             </div>
             <div>
-              <dt>حافظه پس از آخرین بستن داشبورد (Private WS / Bytes)</dt>
+              <dt>
+                حافظه پس از آخرین بستن داشبورد
+                <bdi dir="ltr" class="ltr-paren">(Private WS / Bytes)</bdi>
+              </dt>
               <dd>
                 {#if diag.lastClosedHostMemory}
                   {formatMb(diag.lastClosedHostMemory.privateWorkingSetBytes)} · {formatMb(
@@ -628,9 +634,9 @@
             <div>
               <dt>تعداد Handle / اشیای GDI / اشیای USER</dt>
               <dd>
-                {formatCount(diag.handleCount)} · GDI {formatCount(diag.gdiObjectCount)} · USER {formatCount(
-                  diag.userObjectCount,
-                )}
+                {formatCount(diag.handleCount)} ·
+                <bdi dir="ltr" class="ltr-paren">GDI {formatCount(diag.gdiObjectCount)}</bdi> ·
+                <bdi dir="ltr" class="ltr-paren">USER {formatCount(diag.userObjectCount)}</bdi>
               </dd>
             </div>
             <div>
@@ -1430,7 +1436,13 @@
     font-family: var(--font-mono);
     font-size: 0.92em;
     unicode-bidi: isolate;
+    white-space: nowrap;
     color: var(--ink);
+  }
+
+  .ltr-paren {
+    unicode-bidi: isolate;
+    white-space: nowrap;
   }
 
   .kv-list {
