@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>هایپرفوکوس</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="brand">
+        <img src="icons/icon-32.png" alt="هایپرفوکوس" width="24" height="24" class="pixel" />
+        <div>
+          <h1>هایپرفوکوس</h1>
+          <span>همراه آفلاین مرورگر · ۱.۰.۰</span>
+        </div>
+      </div>
+      <button type="button" id="syncBtn" class="btn-small">همگام‌سازی</button>
+    </header>
+
+    <section class="status-card">
+      <div class="row">
+        <span>ارتباط با دسکتاپ</span>
+        <strong id="connBadge" class="badge">در حال بررسی...</strong>
+      </div>
+      <div class="row">
+        <span>وضعیت تمرکز</span>
+        <strong id="modeLabel">—</strong>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>دامنه‌های فعال مسدودشده</h2>
+      <ul id="effectiveList" class="chip-list"></ul>
+      <p id="emptyEffective" class="muted">هیچ وب‌سایتی در حال حاضر مسدود نیست.</p>
+    </section>
+
+    <section class="block">
+      <h2>فهرست دستی مرورگر (آفلاین)</h2>
+      <form id="addForm" class="add-row">
+        <input
+          type="text"
+          id="domainInput"
+          dir="ltr"
+          placeholder="youtube.com"
+          autocomplete="off"
+        />
+        <button type="submit" class="btn-primary">افزودن</button>
+      </form>
+      <p id="errorText" class="err" hidden></p>
+      <ul id="manualList" class="manual-list"></ul>
+    </section>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

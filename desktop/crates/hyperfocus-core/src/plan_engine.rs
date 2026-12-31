@@ -40,6 +40,8 @@ pub struct ProtectionSnapshot {
     pub mute_messages_active: bool,
     pub sensitive_protection_active: bool,
     pub blocked_packages: BTreeSet<String>,
+    #[serde(default)]
+    pub blocked_domains: BTreeSet<String>,
     pub next_plan_start_epoch_ms: Option<i64>,
     pub next_plan_name: Option<String>,
     pub immediate_lock_reason_fa: Option<String>,
@@ -323,9 +325,13 @@ impl PlanEngine {
             || lock_hours_guard_active
             || tamper_locked;
         let mut blocked_packages = BTreeSet::new();
+        let mut blocked_domains = BTreeSet::new();
         for p in &active_plans {
             for pkg in &p.packages {
                 blocked_packages.insert(pkg.clone());
+            }
+            for dom in &p.blocked_domains {
+                blocked_domains.insert(dom.clone());
             }
         }
 
@@ -362,6 +368,7 @@ impl PlanEngine {
             mute_messages_active,
             sensitive_protection_active,
             blocked_packages,
+            blocked_domains,
             next_plan_start_epoch_ms,
             next_plan_name,
             immediate_lock_reason_fa: None,
@@ -422,6 +429,11 @@ impl Loosening {
             _ => old.packages.is_subset(&new.packages),
         };
         if !type_covers {
+            return false;
+        }
+        if new.plan_type != PlanType::PhoneLock
+            && !old.blocked_domains.is_subset(&new.blocked_domains)
+        {
             return false;
         }
         WeeklyCoverage::plan_active(new).contains_all(&WeeklyCoverage::plan_active(old))
@@ -513,6 +525,36 @@ impl Loosening {
                 .iter()
                 .copied()
                 .filter(|p| p.plan_type == PlanType::PhoneLock || p.packages.contains(pkg))
+                .collect();
+            if !WeeklyCoverage::union_active(new_cov.iter().copied())
+                .contains_all(&WeeklyCoverage::union_active(old_cov.iter().copied()))
+            {
+                return false;
+            }
+            if !WeeklyCoverage::union_protected(new_cov.iter().copied())
+                .contains_all(&WeeklyCoverage::union_protected(old_cov.iter().copied()))
+            {
+                return false;
+            }
+        }
+
+        // 5. Per-domain strict website block coverage (a strict PhoneLock also covers every domain)
+        let mut old_domains = BTreeSet::new();
+        for p in &old_strict {
+            for dom in &p.blocked_domains {
+                old_domains.insert(dom.as_str());
+            }
+        }
+        for dom in old_domains {
+            let old_cov: Vec<&Plan> = old_strict
+                .iter()
+                .copied()
+                .filter(|p| p.plan_type == PlanType::PhoneLock || p.blocked_domains.contains(dom))
+                .collect();
+            let new_cov: Vec<&Plan> = new_strict
+                .iter()
+                .copied()
+                .filter(|p| p.plan_type == PlanType::PhoneLock || p.blocked_domains.contains(dom))
                 .collect();
             if !WeeklyCoverage::union_active(new_cov.iter().copied())
                 .contains_all(&WeeklyCoverage::union_active(old_cov.iter().copied()))

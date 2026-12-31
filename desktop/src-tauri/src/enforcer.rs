@@ -1,10 +1,12 @@
+use crate::bridge::BROWSER_BRIDGE_PORT;
 use crate::lifecycle::close_dashboard_if_open;
 use crate::state::AppState;
 use hyperfocus_core::{
     is_protected_windows_executable, EnforcementMode, EnforcementStatus, ProtectionSnapshot,
 };
 use hyperfocus_win32::{
-    current_foreground_window, minimize_window_by_raw, EnforcementHook, EnforcementOverlayConfig,
+    current_foreground_window, is_autostart_enabled, minimize_all_visible_windows_for_exes,
+    minimize_window_by_raw, EnforcementHook, EnforcementOverlayConfig,
     EnforcementOverlayController, ForegroundWindowEvent, SystemEventListener, SystemWakeEvent,
 };
 use std::collections::HashMap;
@@ -15,8 +17,9 @@ use tauri::{AppHandle, Manager};
 
 /// Coordinates live strict desktop enforcement:
 /// - Persistent multi-monitor Win32 focus overlay (NO close button / Esc / Alt+F4 in strict mode)
-/// - Event-driven `SetWinEventHook` minimizing blocked apps and re-asserting topmost focus cover
+/// - Event-driven `SetWinEventHook` + initial visible-window sweep minimizing blocked apps
 /// - Native `WM_TIMECHANGE` & `WM_POWERBROADCAST` wakeup for instant clock/resume reconciliation
+/// - Read-only local browser bridge sync + local focus session analytics tracking
 pub struct EnforcementEngine {
     overlay: EnforcementOverlayController,
     hook: EnforcementHook,
@@ -24,6 +27,8 @@ pub struct EnforcementEngine {
     current_snapshot: Mutex<Option<ProtectionSnapshot>>,
     active_mode: Mutex<EnforcementMode>,
     enforced_apps: Mutex<Vec<String>>,
+    active_domains: Mutex<Vec<String>>,
+    active_session_started_at: Mutex<Option<Instant>>,
     blocked_attempts: AtomicU64,
     last_blocked_app: Mutex<Option<String>>,
     last_log_by_exe: Mutex<HashMap<String, Instant>>,
@@ -38,6 +43,8 @@ impl EnforcementEngine {
             current_snapshot: Mutex::new(None),
             active_mode: Mutex::new(EnforcementMode::None),
             enforced_apps: Mutex::new(Vec::new()),
+            active_domains: Mutex::new(Vec::new()),
+            active_session_started_at: Mutex::new(None),
             blocked_attempts: AtomicU64::new(0),
             last_blocked_app: Mutex::new(None),
             last_log_by_exe: Mutex::new(HashMap::new()),
@@ -96,7 +103,11 @@ impl EnforcementEngine {
         self.overlay.hide();
     }
 
-    pub fn status(&self) -> EnforcementStatus {
+    pub fn status_with_bridge(
+        &self,
+        bridge_enabled: bool,
+        bridge_connected: bool,
+    ) -> EnforcementStatus {
         let snap = self.current_snapshot.lock().ok().and_then(|g| g.clone());
         let mode = self
             .active_mode
@@ -108,11 +119,19 @@ impl EnforcementEngine {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let active_blocked_domains = self
+            .active_domains
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         let last_blocked_app = self.last_blocked_app.lock().ok().and_then(|g| g.clone());
         let strict_lock_active = snap.as_ref().is_some_and(|s| s.strict_phone_lock_active);
         let tray_exit_locked = snap
             .as_ref()
             .is_some_and(|s| s.strict_focus_active || s.timer_active);
+        let auto_start_locked = snap
+            .as_ref()
+            .is_some_and(|s| s.strict_focus_active || s.timer_active || s.guard_active);
 
         EnforcementStatus {
             active_mode: mode,
@@ -121,9 +140,15 @@ impl EnforcementEngine {
             enforcement_hook_active: self.hook.is_running(),
             system_events_listening: self.sys_events.is_running(),
             enforced_apps,
+            active_blocked_domains,
             blocked_attempts_count: self.blocked_attempts.load(Ordering::Relaxed),
             last_blocked_app,
             tray_exit_locked,
+            auto_start_enabled: is_autostart_enabled(),
+            auto_start_locked,
+            browser_bridge_enabled: bridge_enabled,
+            browser_bridge_port: BROWSER_BRIDGE_PORT,
+            browser_bridge_connected: bridge_connected,
         }
     }
 
@@ -135,6 +160,17 @@ impl EnforcementEngine {
             .unwrap_or(false)
     }
 
+    pub fn is_autostart_disable_locked(&self) -> bool {
+        self.current_snapshot
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|s| s.strict_focus_active || s.timer_active || s.guard_active)
+            })
+            .unwrap_or(false)
+    }
+
     pub fn is_strict_full_lock_active(&self) -> bool {
         self.current_snapshot
             .lock()
@@ -143,7 +179,7 @@ impl EnforcementEngine {
             .unwrap_or(false)
     }
 
-    /// Synchronizes live Win32 enforcement with the latest evaluated `ProtectionSnapshot`.
+    /// Synchronizes live Win32 enforcement and loopback browser bridge with `ProtectionSnapshot`.
     pub fn sync_with_snapshot(&self, app: &AppHandle, snapshot: &ProtectionSnapshot) {
         let mut apps: Vec<String> = snapshot
             .blocked_packages
@@ -153,17 +189,26 @@ impl EnforcementEngine {
         apps.sort();
         apps.dedup();
 
+        let mut domains: Vec<String> = snapshot.blocked_domains.iter().cloned().collect();
+        domains.sort();
+        domains.dedup();
+
         let prev_mode = self
             .active_mode
             .lock()
             .map(|g| *g)
             .unwrap_or(EnforcementMode::None);
+        let prev_apps = self
+            .enforced_apps
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
         let next_mode = if snapshot.strict_phone_lock_active {
             EnforcementMode::StrictFocus
         } else if snapshot.phone_lock_active {
             EnforcementMode::NormalFocus
-        } else if !apps.is_empty() {
+        } else if !apps.is_empty() || !domains.is_empty() {
             EnforcementMode::AppBlock
         } else {
             EnforcementMode::None
@@ -173,10 +218,41 @@ impl EnforcementEngine {
             *slot = Some(snapshot.clone());
         }
         if let Ok(mut slot) = self.enforced_apps.lock() {
-            *slot = apps;
+            *slot = apps.clone();
+        }
+        if let Ok(mut slot) = self.active_domains.lock() {
+            *slot = domains.clone();
         }
         if let Ok(mut slot) = self.active_mode.lock() {
             *slot = next_mode;
+        }
+
+        // Update local read-only browser extension bridge immediately.
+        let st = app.state::<AppState>();
+        let tray_locked = snapshot.strict_focus_active || snapshot.timer_active;
+        st.bridge.update_state(
+            next_mode,
+            snapshot.strict_phone_lock_active,
+            domains,
+            snapshot.release(None),
+            tray_locked,
+        );
+
+        // Track focus session start/completion for local privacy-preserving analytics.
+        if prev_mode == EnforcementMode::None && next_mode != EnforcementMode::None {
+            if let Ok(mut started) = self.active_session_started_at.lock() {
+                *started = Some(Instant::now());
+            }
+        } else if prev_mode != EnforcementMode::None && next_mode == EnforcementMode::None {
+            let elapsed_mins = self
+                .active_session_started_at
+                .lock()
+                .ok()
+                .and_then(|mut s| s.take())
+                .map(|started| ((started.elapsed().as_secs() + 30) / 60).max(1) as u32);
+            if let Some(mins) = elapsed_mins {
+                st.record_completed_focus_session(mins);
+            }
         }
 
         match next_mode {
@@ -221,7 +297,7 @@ impl EnforcementEngine {
                 });
 
                 if prev_mode != EnforcementMode::StrictFocus {
-                    app.state::<AppState>().log(
+                    st.log(
                         "INFO",
                         "enforcement",
                         "قفل تمام‌صفحه سخت‌گیر (بدون Esc/Alt+F4) روی تمام مانیتورها فعال شد.",
@@ -250,6 +326,18 @@ impl EnforcementEngine {
                 {
                     self.overlay.hide();
                 }
+                // Sweep ALL visible restricted app windows immediately when AppBlock starts or expands.
+                if !apps.is_empty() && (prev_mode != EnforcementMode::AppBlock || apps != prev_apps)
+                {
+                    let minimized = minimize_all_visible_windows_for_exes(&apps);
+                    if minimized > 0 {
+                        st.log(
+                            "INFO",
+                            "enforcement",
+                            format!("{minimized} پنجره باز از برنامه‌های مسدودشده به‌صورت فوری کوچک شد."),
+                        );
+                    }
+                }
                 // Immediately enforce if the user is already sitting inside a blocked app.
                 if let Some(fg) = current_foreground_window() {
                     self.handle_foreground_event(app, fg);
@@ -260,7 +348,7 @@ impl EnforcementEngine {
                     self.overlay.hide();
                 }
                 if prev_mode != EnforcementMode::None {
-                    app.state::<AppState>().log(
+                    st.log(
                         "INFO",
                         "enforcement",
                         "بازه تمرکز پایان یافت و صفحه قفل به‌صورت خودکار بسته شد.",
@@ -337,6 +425,8 @@ impl EnforcementEngine {
         if let Ok(mut slot) = self.last_blocked_app.lock() {
             *slot = Some(exe_lower.to_string());
         }
+        let st = app.state::<AppState>();
+        st.record_blocked_attempt_analytics();
         let should_log = self
             .last_log_by_exe
             .lock()
@@ -353,7 +443,7 @@ impl EnforcementEngine {
             .unwrap_or(false);
 
         if should_log {
-            app.state::<AppState>().log(
+            st.log(
                 "INFO",
                 "enforcement",
                 format!("دسترسی به {exe_lower} مسدود و پنجره کوچک شد."),

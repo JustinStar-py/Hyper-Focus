@@ -71,9 +71,21 @@
   let strict = $state(true);
   let guardMinutes = $state(30);
   let packages = $state<string[]>([]);
+  let blockedDomains = $state<string[]>([]);
+  let domainInput = $state('');
   let muteMessages = $state(true);
   let appInput = $state('');
   let validationError = $state<string | null>(null);
+
+  const PRESET_DOMAINS = [
+    'youtube.com',
+    'instagram.com',
+    'x.com',
+    'reddit.com',
+    'aparat.com',
+    'twitch.tv',
+    'telegram.org',
+  ];
 
   $effect(() => {
     if (initialPlan) {
@@ -86,6 +98,7 @@
       strict = initialPlan.strict;
       guardMinutes = initialPlan.guardMinutes;
       packages = [...initialPlan.packages];
+      blockedDomains = [...(initialPlan.blockedDomains ?? [])];
       muteMessages = initialPlan.muteMessages;
     } else {
       name = '';
@@ -97,9 +110,11 @@
       strict = true;
       guardMinutes = 30;
       packages = [];
+      blockedDomains = [];
       muteMessages = true;
     }
     appInput = '';
+    domainInput = '';
     validationError = null;
   });
 
@@ -144,6 +159,48 @@
     packages = packages.filter((p) => p !== exe);
   }
 
+  function normalizeDomainInput(raw: string): string | null {
+    const clean = raw
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .split(/[/?#]/)[0]
+      .split(':')[0]
+      .replace(/\.+$/, '')
+      .replace(/^www\./, '');
+    if (!clean || !clean.includes('.') || clean === 'localhost' || clean.includes('..')) {
+      return null;
+    }
+    if (!/^[a-z0-9.-]+$/.test(clean) || /^\d+(\.\d+)+$/.test(clean)) return null;
+    return clean;
+  }
+
+  function addDomain(raw: string) {
+    const normalized = normalizeDomainInput(raw);
+    if (!normalized) {
+      validationError = 'دامنه وب‌سایت نامعتبر است (مثلاً youtube.com یا instagram.com).';
+      return;
+    }
+    if (!blockedDomains.includes(normalized)) {
+      blockedDomains = [...blockedDomains, normalized].sort();
+    }
+    domainInput = '';
+    validationError = null;
+  }
+
+  function togglePresetDomain(dom: string) {
+    if (blockedDomains.includes(dom)) {
+      blockedDomains = blockedDomains.filter((d) => d !== dom);
+    } else {
+      blockedDomains = [...blockedDomains, dom].sort();
+    }
+    validationError = null;
+  }
+
+  function removeDomain(dom: string) {
+    blockedDomains = blockedDomains.filter((d) => d !== dom);
+  }
+
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
     validationError = null;
@@ -185,6 +242,7 @@
       strict,
       guardMinutes: clampedGuard,
       packages: planType === 'APP_LOCK' ? [...packages].sort() : [],
+      blockedDomains: [...blockedDomains].sort(),
       muteMessages,
     };
 
@@ -417,6 +475,54 @@
       {/if}
     </div>
   {/if}
+
+  <div class="field">
+    <div class="field-head">
+      <span>وب‌سایت‌های مسدودشونده (همگام‌سازی با افزونه مرورگر MV3)</span>
+    </div>
+    <div class="app-add-row">
+      <input
+        type="text"
+        dir="ltr"
+        bind:value={domainInput}
+        placeholder="مثلاً: youtube.com یا instagram.com"
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            addDomain(domainInput);
+          }
+        }}
+      />
+      <button type="button" class="btn btn-secondary" onclick={() => addDomain(domainInput)}>
+        افزودن دامنه
+      </button>
+    </div>
+    <div class="preset-domains">
+      {#each PRESET_DOMAINS as dom (dom)}
+        <button
+          type="button"
+          class="domain-preset"
+          class:selected={blockedDomains.includes(dom)}
+          dir="ltr"
+          onclick={() => togglePresetDomain(dom)}
+        >
+          {dom}
+        </button>
+      {/each}
+    </div>
+    {#if blockedDomains.length > 0}
+      <div class="selected-apps">
+        {#each blockedDomains as dom (dom)}
+          <span class="app-chip domain-chip" dir="ltr">
+            <span>{dom}</span>
+            <button type="button" aria-label={`حذف ${dom}`} onclick={() => removeDomain(dom)}>
+              ×
+            </button>
+          </span>
+        {/each}
+      </div>
+    {/if}
+  </div>
 
   <div class="form-grid">
     <label class="toggle-inline">
@@ -729,6 +835,35 @@
     font-size: 14px;
     line-height: 1;
     padding: 0;
+  }
+
+  .preset-domains {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .domain-preset {
+    border: 1px solid var(--border);
+    background: var(--code-bg);
+    color: var(--subtle);
+    border-radius: var(--radius-pill);
+    padding: 3px 10px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background var(--transition-fast), color var(--transition-fast);
+  }
+
+  .domain-preset.selected {
+    background: var(--danger-container);
+    color: var(--danger);
+    border-color: var(--danger);
+  }
+
+  .domain-chip {
+    background: var(--danger-container);
+    color: var(--danger);
   }
 
   .toggle-inline {

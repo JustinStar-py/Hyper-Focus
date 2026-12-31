@@ -82,7 +82,7 @@ jobs:
           npm run build:preview
           cp ../scripts/preview-server.mjs dist-preview/preview-server.mjs
           cat <<'EOF' > dist-preview/README-PREVIEW.txt
-          Hyper Focus Desktop v0.2.0 — Browser UI Preview (Demonstration Data Only)
+          Hyper Focus Desktop v1.0.0 — Browser UI Preview (Demonstration Data Only)
 
           Run locally with Node.js (zero third-party dependencies required):
             node preview-server.mjs
@@ -228,11 +228,11 @@ jobs:
         run: |
           ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis -- --locked
 
-      - name: Package Portable ZIP and generate SHA256SUMS
+      - name: Package Portable ZIP, MV3 Browser Extension, and generate SHA256SUMS
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path "release-out\setup", "release-out\portable", "release-out\checksums", "portable-staging" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-out\setup", "release-out\portable", "release-out\extension", "release-out\checksums", "portable-staging" | Out-Null
 
           $exePath = "desktop\target\release\hyper-focus.exe"
           if (-not (Test-Path $exePath)) {
@@ -246,12 +246,12 @@ jobs:
             exit 1
           }
 
-          $setupDest = "release-out\setup\HyperFocus-Desktop-0.2.0-x64-setup.exe"
+          $setupDest = "release-out\setup\HyperFocus-Desktop-1.0.0-x64-setup.exe"
           Copy-Item -Force $nsisSetup.FullName $setupDest
 
           Copy-Item -Force $exePath "portable-staging\hyper-focus.exe"
           @"
-          Hyper Focus Desktop v0.2.0 (Windows x64 Portable)
+          Hyper Focus Desktop v1.0.0 (Windows x64 Portable)
 
           Requirements:
           - Windows 10 (22H2+ recommended) or Windows 11 x64
@@ -266,33 +266,45 @@ jobs:
           Storage:
           - Offline CRC32-verified JSON files in %LOCALAPPDATA%\HyperFocus
 
-          Enforcement:
+          Features:
           - Strict plans and one-shot timers enforce a native multi-monitor Win32 focus overlay
-            (Esc and Alt+F4 disabled, topmost re-asserted, Tray Exit locked while active).
-          - Selected-app plans minimize blocked windows via event-driven SetWinEventHook.
+            (Esc and Alt+F4 disabled, 500ms topmost re-assertion, Tray Exit locked while active).
+          - Selected-app plans sweep and minimize blocked windows via event-driven SetWinEventHook.
+          - Per-user Auto-Start at Windows login via Startup folder shortcut (zero Registry edits).
+          - Read-only local Browser Bridge (127.0.0.1:47921) for the HyperFocus-Browser-Extension-MV3.
+          - Offline CRC32 Policy Bundle Export & Import for Android <-> Windows plan sync.
+          - 100% local 90-day focus session analytics and consecutive-day streak tracking.
           "@ | Out-File -Encoding utf8 "portable-staging\README-PORTABLE.txt"
 
-          $portableZip = "release-out\portable\HyperFocus-Desktop-0.2.0-portable-x64.zip"
+          $portableZip = "release-out\portable\HyperFocus-Desktop-1.0.0-portable-x64.zip"
           Compress-Archive -Path "portable-staging\*" -DestinationPath $portableZip -Force
+
+          $extZip = "release-out\extension\HyperFocus-Browser-Extension-1.0.0-mv3.zip"
+          Compress-Archive -Path "desktop\browser-extension\*" -DestinationPath $extZip -Force
 
           $setupInfo = Get-Item $setupDest
           $portableInfo = Get-Item $portableZip
+          $extInfo = Get-Item $extZip
           $setupHash = (Get-FileHash -Path $setupDest -Algorithm SHA256).Hash.ToLowerInvariant()
           $portableHash = (Get-FileHash -Path $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $extHash = (Get-FileHash -Path $extZip -Algorithm SHA256).Hash.ToLowerInvariant()
 
           $setupMb = [Math]::Round($setupInfo.Length / 1MB, 2)
           $portableMb = [Math]::Round($portableInfo.Length / 1MB, 2)
+          $extKb = [Math]::Round($extInfo.Length / 1KB, 1)
 
           @"
-          $setupHash  HyperFocus-Desktop-0.2.0-x64-setup.exe
-          $portableHash  HyperFocus-Desktop-0.2.0-portable-x64.zip
+          $setupHash  HyperFocus-Desktop-1.0.0-x64-setup.exe
+          $portableHash  HyperFocus-Desktop-1.0.0-portable-x64.zip
+          $extHash  HyperFocus-Browser-Extension-1.0.0-mv3.zip
 
           # Artifact Sizes:
-          # HyperFocus-Desktop-0.2.0-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
-          # HyperFocus-Desktop-0.2.0-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
+          # HyperFocus-Desktop-1.0.0-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
+          # HyperFocus-Desktop-1.0.0-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
+          # HyperFocus-Browser-Extension-1.0.0-mv3.zip: $($extInfo.Length) bytes ($extKb KB)
           "@ | Out-File -Encoding utf8 "release-out\checksums\SHA256SUMS.txt"
 
-          Write-Host "Setup size: $setupMb MB | Portable ZIP size: $portableMb MB"
+          Write-Host "Setup: $setupMb MB | Portable ZIP: $portableMb MB | MV3 Extension ZIP: $extKb KB"
 
       - name: Upload HyperFocus-Desktop-Setup-x64 artifact
         uses: actions/upload-artifact@v7
@@ -307,6 +319,14 @@ jobs:
         with:
           name: HyperFocus-Desktop-Portable-x64
           path: release-out/portable/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload HyperFocus-Browser-Extension-MV3 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperFocus-Browser-Extension-MV3
+          path: release-out/extension/
           if-no-files-found: error
           retention-days: 14
 

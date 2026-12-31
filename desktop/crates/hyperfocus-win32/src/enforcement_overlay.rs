@@ -36,12 +36,12 @@ mod imp {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
-        SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-        BN_CLICKED, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, HMENU, HWND_TOPMOST, IDC_ARROW, MSG,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WINDOW_STYLE, WM_ACTIVATEAPP, WM_APP,
-        WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ENDSESSION, WM_KEYDOWN, WM_PAINT, WM_QUERYENDSESSION,
+        BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetClientRect, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, PostThreadMessageW,
+        RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+        TranslateMessage, BN_CLICKED, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, HMENU, HWND_TOPMOST,
+        IDC_ARROW, MSG, SWP_SHOWWINDOW, SW_SHOW, WINDOW_STYLE, WM_ACTIVATEAPP, WM_APP, WM_CLOSE,
+        WM_COMMAND, WM_DESTROY, WM_ENDSESSION, WM_KEYDOWN, WM_PAINT, WM_QUERYENDSESSION,
         WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYOUTRTL, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
@@ -57,7 +57,7 @@ mod imp {
 
     struct ActiveOverlayState {
         config: EnforcementOverlayConfig,
-        windows: Vec<HWND>,
+        windows: Vec<(HWND, RECT)>,
         button_fonts: Vec<HFONT>,
         primary_hwnd: Option<HWND>,
     }
@@ -125,7 +125,7 @@ mod imp {
     fn destroy_all_windows() {
         let taken = LIVE_OVERLAY.with(|cell| cell.borrow_mut().take());
         if let Some(st) = taken {
-            for hwnd in st.windows {
+            for (hwnd, _) in st.windows {
                 // SAFETY: Every HWND was created on this overlay thread.
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TICK_TIMER_ID);
@@ -150,18 +150,22 @@ mod imp {
                 .map(|s| (s.windows.clone(), s.primary_hwnd))
                 .unwrap_or_default()
         });
-        for hwnd in windows {
-            // SAFETY: Re-asserts HWND_TOPMOST on our own overlay windows.
+        for (hwnd, rect) in windows {
+            let w = (rect.right - rect.left).max(320);
+            let h = (rect.bottom - rect.top).max(240);
+            // SAFETY: Re-asserts HWND_TOPMOST and exact monitor bounds on our own overlay windows.
             unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    rect.left,
+                    rect.top,
+                    w,
+                    h,
+                    SWP_SHOWWINDOW,
                 );
+                let _ = BringWindowToTop(hwnd);
             }
         }
         if let Some(p) = primary {
@@ -180,7 +184,7 @@ mod imp {
                 .map(|s| s.windows.clone())
                 .unwrap_or_default()
         });
-        for hwnd in windows {
+        for (hwnd, _) in windows {
             // SAFETY: Invalidates our own overlay window to trigger WM_PAINT.
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -760,21 +764,27 @@ mod imp {
                         }
 
                         // SAFETY: Show and paint overlay window.
+                        let tick_ms = if initial_cfg.strict && initial_cfg.app_block_name.is_none()
+                        {
+                            500
+                        } else {
+                            1_000
+                        };
                         unsafe {
                             let _ = ShowWindow(hwnd, SW_SHOW);
                             let _ = UpdateWindow(hwnd);
                             if idx == 0 {
                                 let _ = SetForegroundWindow(hwnd);
                                 let _ = SetFocus(Some(hwnd));
-                                SetTimer(Some(hwnd), TICK_TIMER_ID, 1_000, None);
+                                SetTimer(Some(hwnd), TICK_TIMER_ID, tick_ms, None);
                             }
                         }
-                        created_windows.push(hwnd);
+                        created_windows.push((hwnd, *rect));
                     }
 
                     LIVE_OVERLAY.with(|cell| {
                         if let Some(st) = cell.borrow_mut().as_mut() {
-                            st.primary_hwnd = created_windows.first().copied();
+                            st.primary_hwnd = created_windows.first().map(|(h, _)| *h);
                             st.windows = created_windows;
                             st.button_fonts = button_fonts;
                         }
@@ -831,7 +841,7 @@ mod imp {
                     // Ensure cleanup if loop exited via WM_QUIT externally.
                     let leftover = LIVE_OVERLAY.with(|cell| cell.borrow_mut().take());
                     if let Some(st) = leftover {
-                        for hwnd in st.windows {
+                        for (hwnd, _) in st.windows {
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), TICK_TIMER_ID);
                                 let _ = DestroyWindow(hwnd);

@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "هایپرفوکوس — مسدودساز وب‌سایت (همراه دسکتاپ)",
+  "short_name": "Hyper Focus",
+  "version": "1.0.0",
+  "description": "همگام‌سازی آفلاین با Hyper Focus Desktop برای مسدودسازی وب‌سایت‌های حواس‌پرت‌کن در بازه طرح‌های تمرکز سخت‌گیر.",
+  "icons": {
+    "32": "icons/icon-32.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "هایپرفوکوس — وضعیت مسدودسازی وب‌سایت",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icons/icon-32.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "declarativeNetRequest",
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:47921/*",
+    "<all_urls>"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "blocked.html",
+        "blocked.css",
+        "blocked.js",
+        "icons/icon-128.png"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

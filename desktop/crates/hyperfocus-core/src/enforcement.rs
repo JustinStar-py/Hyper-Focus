@@ -37,9 +37,15 @@ pub struct EnforcementStatus {
     pub enforcement_hook_active: bool,
     pub system_events_listening: bool,
     pub enforced_apps: Vec<String>,
+    pub active_blocked_domains: Vec<String>,
     pub blocked_attempts_count: u64,
     pub last_blocked_app: Option<String>,
     pub tray_exit_locked: bool,
+    pub auto_start_enabled: bool,
+    pub auto_start_locked: bool,
+    pub browser_bridge_enabled: bool,
+    pub browser_bridge_port: u16,
+    pub browser_bridge_connected: bool,
 }
 
 /// Core Windows shell and safety executables that must never be minimized or offered for blocking.

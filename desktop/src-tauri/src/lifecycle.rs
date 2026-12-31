@@ -49,7 +49,7 @@ pub fn open_or_focus_dashboard(
     let start = Instant::now();
     let window =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-            .title("هایپرفوکوس — نسخه ۰.۲.۰")
+            .title("هایپرفوکوس — نسخه ۱.۰.۰")
             .inner_size(1160.0, 790.0)
             .min_inner_size(880.0, 620.0)
             .center()

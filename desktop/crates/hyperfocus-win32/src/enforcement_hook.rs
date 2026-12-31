@@ -12,7 +12,7 @@ pub type EnforcementHookCallback = Arc<dyn Fn(ForegroundWindowEvent) + Send + Sy
 #[cfg(windows)]
 mod imp {
     use super::{EnforcementHookCallback, ForegroundWindowEvent};
-    use hyperfocus_core::sanitize_executable_name;
+    use hyperfocus_core::{is_protected_windows_executable, sanitize_executable_name};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
@@ -24,10 +24,10 @@ mod imp {
     };
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, EnumChildWindows, GetForegroundWindow, GetMessageW,
-        GetWindowThreadProcessId, PostThreadMessageW, ShowWindow, TranslateMessage,
-        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, MSG, SW_MINIMIZE, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+        DispatchMessageW, EnumChildWindows, EnumWindows, GetForegroundWindow, GetMessageW,
+        GetWindowThreadProcessId, IsWindowVisible, PostThreadMessageW, ShowWindow,
+        TranslateMessage, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, MSG, SW_MINIMIZE,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
     };
 
     static HOOK_CALLBACK: OnceLock<Mutex<Option<EnforcementHookCallback>>> = OnceLock::new();
@@ -149,6 +149,57 @@ mod imp {
         unsafe {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
         }
+    }
+
+    struct SweepCtx<'a> {
+        targets: &'a [String],
+        minimized: u32,
+    }
+
+    fn matches_target(exe_lower: &str, targets: &[String]) -> bool {
+        targets.iter().any(|pkg| {
+            let p = pkg.to_ascii_lowercase();
+            p == exe_lower
+                || format!("{p}.exe") == exe_lower
+                || exe_lower.strip_suffix(".exe") == Some(p.as_str())
+        })
+    }
+
+    unsafe extern "system" fn sweep_visible_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let ctx = &mut *(lparam.0 as *mut SweepCtx<'_>);
+        if let Some(ev) = inspect_hwnd(hwnd) {
+            if !ev.inaccessible
+                && !ev.exe_lower.is_empty()
+                && !is_protected_windows_executable(&ev.exe_lower)
+                && matches_target(&ev.exe_lower, ctx.targets)
+            {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                ctx.minimized = ctx.minimized.saturating_add(1);
+            }
+        }
+        BOOL(1)
+    }
+
+    /// Immediately minimizes every visible top-level window matching any restricted executable.
+    pub fn minimize_all_visible_windows_for_exes(targets_lower: &[String]) -> u32 {
+        if targets_lower.is_empty() {
+            return 0;
+        }
+        let mut ctx = SweepCtx {
+            targets: targets_lower,
+            minimized: 0,
+        };
+        // SAFETY: Synchronous EnumWindows sweep over top-level visible windows.
+        let _ = unsafe {
+            EnumWindows(
+                Some(sweep_visible_proc),
+                LPARAM(&mut ctx as *mut SweepCtx<'_> as isize),
+            )
+        };
+        ctx.minimized
     }
 
     unsafe extern "system" fn enforce_win_event_proc(
@@ -325,6 +376,10 @@ mod imp {
 
     pub fn minimize_window_by_raw(_hwnd_raw: isize) {}
 
+    pub fn minimize_all_visible_windows_for_exes(_targets_lower: &[String]) -> u32 {
+        0
+    }
+
     pub struct EnforcementHook {
         running: AtomicBool,
     }
@@ -357,4 +412,7 @@ mod imp {
     }
 }
 
-pub use imp::{current_foreground_window, minimize_window_by_raw, EnforcementHook};
+pub use imp::{
+    current_foreground_window, minimize_all_visible_windows_for_exes, minimize_window_by_raw,
+    EnforcementHook,
+};

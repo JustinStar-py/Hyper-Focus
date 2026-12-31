@@ -21,7 +21,7 @@ async function snapSettled(page: import('@playwright/test').Page, fileName: stri
   });
 }
 
-test('renders Persian RTL v0.2.0 screens in dark and light themes cleanly', async ({ page }) => {
+test('renders Persian RTL v1.0.0 screens in dark and light themes cleanly', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/');
 
@@ -29,16 +29,18 @@ test('renders Persian RTL v0.2.0 screens in dark and light themes cleanly', asyn
   await expect(page.locator('html')).toHaveAttribute('lang', 'fa');
   await expect(page.getByRole('heading', { name: 'هایپرفوکوس' })).toBeVisible();
   await expect(page.getByText('حالت پیش‌نمایش مرورگر (داده‌های نمایشی)')).toBeVisible();
+  await expect(page.getByRole('heading', { name: /آمار تمرکز و پیشرفت/ })).toBeVisible();
 
   await snapSettled(page, '01-overview-dark-rtl.png');
 
-  // Plans screen + open inline Plan Editor with App Picker
+  // Plans screen + open inline Plan Editor with App Picker & Website Blocking
   await page.getByRole('button', { name: /طرح‌های تمرکز/ }).click();
   await expect(page.getByText('خواب شبانه')).toBeVisible();
   await page.getByRole('button', { name: /ساخت طرح جدید/ }).click();
   await expect(page.getByRole('heading', { name: 'ساخت طرح تمرکز جدید' })).toBeVisible();
   await page.getByRole('button', { name: 'برنامه‌های منتخب' }).click();
   await expect(page.getByText('discord.exe').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'youtube.com' })).toBeVisible();
   await snapSettled(page, '02-plans-and-editor-rtl.png');
 
   // Timer screen
@@ -46,8 +48,9 @@ test('renders Persian RTL v0.2.0 screens in dark and light themes cleanly', asyn
   await expect(page.getByRole('heading', { name: 'تایمر تمرکز یک‌باره', exact: true })).toBeVisible();
   await snapSettled(page, '03-timer-rtl.png');
 
-  // Settings screen + switch to Light Theme
+  // Settings screen (Auto-Start, Browser Bridge, Android↔Windows Sync) + Light Theme
   await page.getByRole('button', { name: /تنظیمات و ایمنی/ }).click();
+  await expect(page.getByText(/همگام‌سازی آفلاین اندروید/)).toBeVisible();
   await page.getByRole('button', { name: /روشن روزانه/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await snapSettled(page, '04-settings-light-rtl.png');
