@@ -92,10 +92,7 @@ impl AppState {
     }
 
     pub fn snapshot_logs(&self) -> Vec<DiagnosticEntry> {
-        self.logs
-            .lock()
-            .map(|r| r.snapshot())
-            .unwrap_or_default()
+        self.logs.lock().map(|r| r.snapshot()).unwrap_or_default()
     }
 
     pub fn snapshot_benchmark(&self) -> BenchmarkReport {
@@ -107,19 +104,14 @@ impl AppState {
 
     pub fn collect_diagnostics(&self) -> ProcessDiagnostics {
         let (host, wv2) = sample_host_and_owned_webview2(&[]);
-        let cpu = self
-            .cpu_sampler
-            .lock()
-            .ok()
-            .and_then(|mut s| s.sample());
+        let cpu = self.cpu_sampler.lock().ok().and_then(|mut s| s.sample());
 
         let initial_tray_memory = self.initial_tray_memory.lock().ok().and_then(|g| *g);
         let last_closed_host_memory = self.last_closed_host_memory.lock().ok().and_then(|g| *g);
         let last_dashboard_creation_ms =
             self.last_dashboard_creation_ms.lock().ok().and_then(|g| *g);
         let last_overlay = self.last_overlay_result.lock().ok().and_then(|g| g.clone());
-        let webview2_last_shutdown_ms =
-            self.webview2_last_shutdown_ms.lock().ok().and_then(|g| *g);
+        let webview2_last_shutdown_ms = self.webview2_last_shutdown_ms.lock().ok().and_then(|g| *g);
         let current_foreground = self.current_foreground.lock().ok().and_then(|g| g.clone());
         let bench = self.snapshot_benchmark();
 
@@ -190,6 +182,10 @@ impl AppState {
         self.explicit_exit.store(true, Ordering::SeqCst);
         self.benchmark_cancel.store(true, Ordering::SeqCst);
         self.foreground_monitor.stop();
-        self.log("INFO", "lifecycle", "درخواست خروج کامل دریافت و منابع آزاد شدند.");
+        self.log(
+            "INFO",
+            "lifecycle",
+            "درخواست خروج کامل دریافت و منابع آزاد شدند.",
+        );
     }
 }

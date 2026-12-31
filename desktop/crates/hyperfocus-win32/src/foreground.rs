@@ -57,7 +57,12 @@ mod imp {
         let mut len = buf.len() as u32;
         // SAFETY: `buf` is a writable UTF-16 buffer of length `len`.
         unsafe {
-            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
         }
         .map_err(|_| ())?;
 
@@ -73,9 +78,8 @@ mod imp {
         let mut len: u32 = 256;
         let mut buf = vec![0u16; len as usize];
         // SAFETY: Buffer length matches `len` as required by GetApplicationUserModelId.
-        let err = unsafe {
-            GetApplicationUserModelId(handle, &mut len, Some(PWSTR(buf.as_mut_ptr())))
-        };
+        let err =
+            unsafe { GetApplicationUserModelId(handle, &mut len, Some(PWSTR(buf.as_mut_ptr()))) };
         if err == ERROR_SUCCESS && len > 1 {
             let text = String::from_utf16_lossy(&buf[..(len - 1) as usize]);
             let clean = text.trim();
@@ -227,13 +231,14 @@ mod imp {
         }
 
         pub fn is_running(&self) -> bool {
-            self.handle
-                .lock()
-                .map(|g| g.is_some())
-                .unwrap_or(false)
+            self.handle.lock().map(|g| g.is_some()).unwrap_or(false)
         }
 
-        pub fn start(&self, started_at: Instant, callback: ForegroundCallback) -> Result<(), String> {
+        pub fn start(
+            &self,
+            started_at: Instant,
+            callback: ForegroundCallback,
+        ) -> Result<(), String> {
             let mut slot = self
                 .handle
                 .lock()
@@ -283,7 +288,8 @@ mod imp {
                     // Emit initial foreground app once immediately upon enabling monitoring.
                     // SAFETY: GetForegroundWindow is safe to call from a thread with a message queue.
                     let current = unsafe { GetForegroundWindow() };
-                    let info = inspect_foreground_window(current, started_at.elapsed().as_millis() as u64);
+                    let info =
+                        inspect_foreground_window(current, started_at.elapsed().as_millis() as u64);
                     callback(info);
 
                     let _ = ready_tx.send(Ok(()));
@@ -365,7 +371,11 @@ mod imp {
             self.running.load(Ordering::SeqCst)
         }
 
-        pub fn start(&self, _started_at: Instant, _callback: ForegroundCallback) -> Result<(), String> {
+        pub fn start(
+            &self,
+            _started_at: Instant,
+            _callback: ForegroundCallback,
+        ) -> Result<(), String> {
             self.running.store(true, Ordering::SeqCst);
             Ok(())
         }

@@ -9,7 +9,10 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 
 /// Opens the dashboard WebView window on demand, or focuses the existing one
 /// without ever creating duplicate windows.
-pub fn open_or_focus_dashboard(app: &AppHandle, focus_section: Option<&str>) -> Result<f64, String> {
+pub fn open_or_focus_dashboard(
+    app: &AppHandle,
+    focus_section: Option<&str>,
+) -> Result<f64, String> {
     let state = app.state::<AppState>();
 
     if let Some(existing) = app.get_webview_window(MAIN_WINDOW_LABEL) {
@@ -39,19 +42,16 @@ pub fn open_or_focus_dashboard(app: &AppHandle, focus_section: Option<&str>) -> 
     let _guard = OpeningGuard(&state);
 
     let start = Instant::now();
-    let window = WebviewWindowBuilder::new(
-        app,
-        MAIN_WINDOW_LABEL,
-        WebviewUrl::App("index.html".into()),
-    )
-    .title("هایپرفوکوس — نسخه آزمایشی ۰.۰.۱")
-    .inner_size(1140.0, 780.0)
-    .min_inner_size(860.0, 620.0)
-    .center()
-    .resizable(true)
-    .background_color(Color(7, 11, 20, 255))
-    .build()
-    .map_err(|e| format!("ساخت پنجره داشبورد ناموفق بود: {e}"))?;
+    let window =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title("هایپرفوکوس — نسخه آزمایشی ۰.۰.۱")
+            .inner_size(1140.0, 780.0)
+            .min_inner_size(860.0, 620.0)
+            .center()
+            .resizable(true)
+            .background_color(Color(7, 11, 20, 255))
+            .build()
+            .map_err(|e| format!("ساخت پنجره داشبورد ناموفق بود: {e}"))?;
 
     let creation_ms = start.elapsed().as_secs_f64() * 1000.0;
     state.dashboard_open.store(true, Ordering::SeqCst);

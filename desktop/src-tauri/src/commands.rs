@@ -106,10 +106,7 @@ pub async fn trigger_focus_overlay(app: AppHandle) -> Result<OverlayExperimentRe
 }
 
 #[tauri::command]
-pub fn start_benchmark(
-    app: AppHandle,
-    cycles: Option<u32>,
-) -> Result<BenchmarkReport, String> {
+pub fn start_benchmark(app: AppHandle, cycles: Option<u32>) -> Result<BenchmarkReport, String> {
     let requested_cycles = cycles.unwrap_or(MAX_BENCHMARK_CYCLES);
     let config = BenchmarkConfig {
         cycles: requested_cycles,
@@ -149,11 +146,10 @@ pub async fn export_report(
         ExportFormat::Json => "hyperfocus-poc-benchmark.json",
     };
 
-    let selected = tauri::async_runtime::spawn_blocking(move || {
-        pick_save_report_path(format, default_name)
-    })
-    .await
-    .map_err(|e| format!("باز کردن دیالوگ ذخیره ناموفق بود: {e}"))??;
+    let selected =
+        tauri::async_runtime::spawn_blocking(move || pick_save_report_path(format, default_name))
+            .await
+            .map_err(|e| format!("باز کردن دیالوگ ذخیره ناموفق بود: {e}"))??;
 
     let Some(path) = selected else {
         return Ok(ExportReportResult {

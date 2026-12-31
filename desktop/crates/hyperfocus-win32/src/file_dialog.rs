@@ -18,12 +18,19 @@ mod imp {
         default_filename: &str,
     ) -> Result<Option<PathBuf>, String> {
         let mut file_buf = vec![0u16; 1024];
-        for (i, ch) in default_filename.encode_utf16().take(file_buf.len() - 1).enumerate() {
+        for (i, ch) in default_filename
+            .encode_utf16()
+            .take(file_buf.len() - 1)
+            .enumerate()
+        {
             file_buf[i] = ch;
         }
 
         let (filter_str, def_ext_str) = match format {
-            ExportFormat::Csv => ("CSV Report (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0", "csv\0"),
+            ExportFormat::Csv => (
+                "CSV Report (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0",
+                "csv\0",
+            ),
             ExportFormat::Json => (
                 "JSON Report (*.json)\0*.json\0All Files (*.*)\0*.*\0\0",
                 "json\0",
@@ -51,7 +58,10 @@ mod imp {
             return Ok(None);
         }
 
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let selected = String::from_utf16_lossy(&file_buf[..len]);
         if selected.trim().is_empty() {
             Ok(None)

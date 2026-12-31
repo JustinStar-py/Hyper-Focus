@@ -15,10 +15,9 @@ mod imp {
     impl SingleInstanceLock {
         pub fn acquire() -> Result<Option<Self>, String> {
             // SAFETY: Creating a per-session named mutex requires no admin privileges.
-            let handle = unsafe {
-                CreateMutexW(None, false, w!("Local\\HyperFocusDesktopPoc_0_0_1_Mutex"))
-            }
-            .map_err(|e| format!("ایجاد Mutex تک‌نمونه‌ای ناموفق بود: {e}"))?;
+            let handle =
+                unsafe { CreateMutexW(None, false, w!("Local\\HyperFocusDesktopPoc_0_0_1_Mutex")) }
+                    .map_err(|e| format!("ایجاد Mutex تک‌نمونه‌ای ناموفق بود: {e}"))?;
 
             // SAFETY: Checking immediately after CreateMutexW on the same thread.
             let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;

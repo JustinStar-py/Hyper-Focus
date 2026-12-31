@@ -28,14 +28,8 @@ jobs:
         id: check
         shell: pwsh
         run: |
-          $hasCargoLock = Test-Path "desktop/Cargo.lock"
-          $hasNpmLock = Test-Path "desktop/ui/package-lock.json"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -or -not ($hasCargoLock -and $hasNpmLock)) {
-            "run=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            Write-Host "Both desktop/Cargo.lock and desktop/ui/package-lock.json already exist. Run via workflow_dispatch to refresh them."
-            "run=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          }
+          Write-Host "Generating fresh lockfiles for event: ${{ github.event_name }}"
+          "run=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Set up Node.js 24
         if: steps.check.outputs.run == 'true'

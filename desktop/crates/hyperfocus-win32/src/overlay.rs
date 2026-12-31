@@ -13,9 +13,9 @@ mod imp {
         BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
         EnumDisplayMonitors, FillRect, GetMonitorInfoW, InvalidateRect, RoundRect, SelectObject,
         SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-        DEFAULT_PITCH, DT_CENTER, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-        FF_SWISS, FW_BOLD, FW_NORMAL, HDC, HFONT, HMONITOR, MONITORINFO, OUT_DEFAULT_PRECIS,
-        PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+        DEFAULT_PITCH, DT_CENTER, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS,
+        FW_BOLD, FW_NORMAL, HDC, HFONT, HMONITOR, MONITORINFO, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+        PS_SOLID, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -88,7 +88,11 @@ mod imp {
                 0,
                 0,
                 0,
-                if bold { FW_BOLD.0 as i32 } else { FW_NORMAL.0 as i32 },
+                if bold {
+                    FW_BOLD.0 as i32
+                } else {
+                    FW_NORMAL.0 as i32
+                },
                 0,
                 0,
                 0,
@@ -168,7 +172,11 @@ mod imp {
 
         let dpi = {
             let d = GetDpiForWindow(hwnd);
-            if d == 0 { 96 } else { d }
+            if d == 0 {
+                96
+            } else {
+                d
+            }
         };
 
         // Hyper Focus nocturnal midnight background (#070B14)
@@ -177,8 +185,12 @@ mod imp {
         let _ = DeleteObject(bg_brush.into());
 
         // Centered surface panel (#101829) with crisp border (#263654)
-        let card_w = scale_dpi(540, dpi).min(width - scale_dpi(48, dpi)).max(scale_dpi(300, dpi));
-        let card_h = scale_dpi(320, dpi).min(height - scale_dpi(48, dpi)).max(scale_dpi(240, dpi));
+        let card_w = scale_dpi(540, dpi)
+            .min(width - scale_dpi(48, dpi))
+            .max(scale_dpi(300, dpi));
+        let card_h = scale_dpi(320, dpi)
+            .min(height - scale_dpi(48, dpi))
+            .max(scale_dpi(240, dpi));
         let card_left = (width - card_w) / 2;
         let card_top = (height - card_h) / 2;
         let card_right = card_left + card_w;
@@ -189,7 +201,15 @@ mod imp {
         let old_brush = SelectObject(hdc, card_brush.into());
         let old_pen = SelectObject(hdc, card_pen.into());
         let radius = scale_dpi(18, dpi);
-        let _ = RoundRect(hdc, card_left, card_top, card_right, card_bottom, radius, radius);
+        let _ = RoundRect(
+            hdc,
+            card_left,
+            card_top,
+            card_right,
+            card_bottom,
+            radius,
+            radius,
+        );
         SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
         let _ = DeleteObject(card_brush.into());
@@ -223,12 +243,18 @@ mod imp {
         let gy = badge_top + cell;
         let moon_brush = CreateSolidBrush(rgb(0x86, 0xBF, 0xFF));
         let crescent_cells: [(i32, i32); 12] = [
-            (2, 0), (3, 0),
-            (1, 1), (2, 1),
-            (1, 2), (2, 2),
-            (1, 3), (2, 3),
-            (1, 4), (2, 4),
-            (2, 5), (3, 5),
+            (2, 0),
+            (3, 0),
+            (1, 1),
+            (2, 1),
+            (1, 2),
+            (2, 2),
+            (1, 3),
+            (2, 3),
+            (1, 4),
+            (2, 4),
+            (2, 5),
+            (3, 5),
         ];
         for (cx, cy) in crescent_cells {
             let r = RECT {
@@ -494,10 +520,16 @@ mod imp {
                     let dpi = {
                         // SAFETY: `hwnd` is a valid window handle.
                         let d = unsafe { GetDpiForWindow(hwnd) };
-                        if d == 0 { 96 } else { d }
+                        if d == 0 {
+                            96
+                        } else {
+                            d
+                        }
                     };
 
-                    let card_h = scale_dpi(320, dpi).min(h - scale_dpi(48, dpi)).max(scale_dpi(240, dpi));
+                    let card_h = scale_dpi(320, dpi)
+                        .min(h - scale_dpi(48, dpi))
+                        .max(scale_dpi(240, dpi));
                     let card_top = (h - card_h) / 2;
                     let btn_w = scale_dpi(210, dpi);
                     let btn_h = scale_dpi(40, dpi);
@@ -511,13 +543,20 @@ mod imp {
                             WS_EX_LAYOUTRTL,
                             w!("BUTTON"),
                             w!("بستن صفحه تمرکز (Esc)"),
-                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                            WS_CHILD
+                                | WS_VISIBLE
+                                | WS_TABSTOP
+                                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+                                    BS_PUSHBUTTON as u32,
+                                ),
                             btn_x,
                             btn_y,
                             btn_w,
                             btn_h,
                             Some(hwnd),
-                            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(CLOSE_BUTTON_ID as *mut _)),
+                            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                                CLOSE_BUTTON_ID as *mut _,
+                            )),
                             Some(hinstance),
                             None,
                         )
@@ -590,7 +629,8 @@ mod imp {
                     match taken {
                         Some(s) => (
                             s.first_paint_ms,
-                            s.dismiss_reason.unwrap_or(OverlayDismissReason::AutoTimeout5s),
+                            s.dismiss_reason
+                                .unwrap_or(OverlayDismissReason::AutoTimeout5s),
                         ),
                         None => (None, OverlayDismissReason::Error),
                     }

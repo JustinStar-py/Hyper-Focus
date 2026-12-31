@@ -220,7 +220,9 @@ mod imp {
                 let mut total_mem = MemoryMeasurement::default();
                 for pid in &owned_wv2_pids {
                     // SAFETY: Opening a process with minimal query-only access right; handle closed on drop.
-                    if let Ok(h) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) } {
+                    if let Ok(h) =
+                        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) }
+                    {
                         let _guard = OwnedHandle(h);
                         let m = query_memory_for_handle(h);
                         total_mem.add_assign(&m);

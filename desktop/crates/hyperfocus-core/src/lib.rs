@@ -284,7 +284,13 @@ impl DiagnosticRingBuffer {
         }
     }
 
-    pub fn push(&mut self, uptime_ms: u64, level: &str, category: &str, message: impl Into<String>) {
+    pub fn push(
+        &mut self,
+        uptime_ms: u64,
+        level: &str,
+        category: &str,
+        message: impl Into<String>,
+    ) {
         if self.entries.len() >= MAX_DIAGNOSTIC_LOG_ENTRIES {
             self.entries.pop_front();
         }
@@ -307,11 +313,7 @@ pub fn sanitize_executable_name(raw: &str) -> String {
     if trimmed.is_empty() {
         return "نامشخص".to_string();
     }
-    let basename = trimmed
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
+    let basename = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
     if basename.is_empty() {
         return "نامشخص".to_string();
     }
@@ -332,7 +334,10 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
         {
             out.push_str("%USERPROFILE%");
             i += 1 + pattern.len();
-            while i < chars.len() && chars[i] != '\\' && chars[i] != '/' && !chars[i].is_whitespace()
+            while i < chars.len()
+                && chars[i] != '\\'
+                && chars[i] != '/'
+                && !chars[i].is_whitespace()
             {
                 i += 1;
             }
@@ -367,10 +372,7 @@ pub fn compute_milestones(
         _ => None,
     };
 
-    let max_webview2_shutdown_ms = samples
-        .iter()
-        .filter_map(|s| s.webview2_shutdown_ms)
-        .max();
+    let max_webview2_shutdown_ms = samples.iter().filter_map(|s| s.webview2_shutdown_ms).max();
 
     let error_count = samples.iter().filter(|s| s.error.is_some()).count() as u32;
 
@@ -416,7 +418,9 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
             measured_value: None,
             unit: "MB".to_string(),
             status: TargetStatus::Untested,
-            note_fa: Some("برای سنجش دقیق، برنامه باید با آرگومان --background اجرا شود.".to_string()),
+            note_fa: Some(
+                "برای سنجش دقیق، برنامه باید با آرگومان --background اجرا شود.".to_string(),
+            ),
         }
     } else if let Some(bytes) = inputs.initial_tray_private_ws_bytes {
         let mb = round2(MemoryMeasurement::bytes_to_mb(bytes));
@@ -515,7 +519,10 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
                 } else {
                     TargetStatus::Fail
                 },
-                note_fa: Some("اندازه‌گیری لحظه‌ای؛ برای ارزیابی واقعی باید در حالت Tray بررسی شود.".to_string()),
+                note_fa: Some(
+                    "اندازه‌گیری لحظه‌ای؛ برای ارزیابی واقعی باید در حالت Tray بررسی شود."
+                        .to_string(),
+                ),
             }
         }
         None => TargetEvaluation {
@@ -578,7 +585,11 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
             target_description_fa: "رشد Handle کمتر از ۵۰ و بدون خطا در ۵۰ چرخه".to_string(),
             measured_value: Some(delta as f64),
             unit: "handles".to_string(),
-            status: if ok { TargetStatus::Pass } else { TargetStatus::Fail },
+            status: if ok {
+                TargetStatus::Pass
+            } else {
+                TargetStatus::Fail
+            },
             note_fa: if errs > 0 {
                 Some(format!("تعداد خطا در آزمایش: {errs}"))
             } else {
@@ -769,10 +780,7 @@ pub fn format_diagnostics_summary(
     ));
     out.push_str(&format!(
         "Benchmark: {:?} ({}/{}) | Errors: {}\n",
-        report.state,
-        report.completed_cycles,
-        report.planned_cycles,
-        report.milestones.error_count
+        report.state, report.completed_cycles, report.planned_cycles, report.milestones.error_count
     ));
     if !logs.is_empty() {
         out.push_str("\nRecent Diagnostic Events:\n");

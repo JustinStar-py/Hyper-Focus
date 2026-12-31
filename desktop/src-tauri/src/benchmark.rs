@@ -9,7 +9,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-pub fn start_cycle_benchmark(app: AppHandle, config: BenchmarkConfig) -> Result<BenchmarkReport, String> {
+pub fn start_cycle_benchmark(
+    app: AppHandle,
+    config: BenchmarkConfig,
+) -> Result<BenchmarkReport, String> {
     config.validate()?;
 
     let state = app.state::<AppState>();
@@ -106,11 +109,9 @@ fn run_benchmark_loop(app: &AppHandle, config: BenchmarkConfig) {
             });
         }
 
-        let shutdown_ms = wait_for_window_and_webview_close(
-            app,
-            Duration::from_millis(config.settle_timeout_ms),
-        )
-        .map(|_| close_started.elapsed().as_millis() as u64);
+        let shutdown_ms =
+            wait_for_window_and_webview_close(app, Duration::from_millis(config.settle_timeout_ms))
+                .map(|_| close_started.elapsed().as_millis() as u64);
 
         let (closed_host, closed_wv2) = sample_host_and_owned_webview2(&[]);
         if shutdown_ms.is_none() && closed_wv2.process_count.unwrap_or(0) > 0 {
