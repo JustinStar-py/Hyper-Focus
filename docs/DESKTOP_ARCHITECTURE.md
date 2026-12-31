@@ -1,6 +1,6 @@
-# Hyper Focus Desktop v0.0.1 — Architecture (Hybrid B+ PoC)
+# Hyper Focus Desktop v0.0.2 — Architecture (Hybrid B+ PoC)
 
-این سند معماری پیاده‌سازی‌شده در نسخه آزمایشی `v0.0.1` را برای اعتبارسنجی عملی پیش از ورود به توسعهٔ نسخهٔ تولیدی مستند می‌کند.
+این سند معماری پیاده‌سازی‌شده در نسخه آزمایشی `v0.0.2` را برای اعتبارسنجی عملی پیش از ادغام در `main` و ورود به `v0.1.0` مستند می‌کند.
 
 ## ۱. الگوی پردازشی Hybrid B+
 
@@ -22,8 +22,10 @@
 ## ۳. جداسازی حافظه و روش اندازه‌گیری
 
 - حافظهٔ پروسهٔ میزبان با `K32GetProcessMemoryInfo` و ساختار `PROCESS_MEMORY_COUNTERS_EX2` (برای `PrivateWorkingSetSize` و `PrivateUsage`) خوانده می‌شود. در بیلدهای قدیمی‌تر ویندوز که `EX2` پشتیبانی نشود، به `PROCESS_MEMORY_COUNTERS_EX` سقوط کرده و `PrivateWorkingSetSize` را صادقانه `در دسترس نیست` گزارش می‌دهد.
-- پردازش‌های `msedgewebview2.exe` با پیمایش BFS روی درخت پردازش (`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`) **صرفاً از ریشهٔ PID همین برنامه** پیدا می‌شوند تا مرورگر Edge یا سایر اپ‌های WebView2 در آمار وارد نشوند.
-- مصرف پردازنده از تفاضل `GetProcessTimes` نسبت به `GetSystemTimes` محاسبه می‌شود و پیش از ثبت نمونهٔ دوم `در دسترس نیست` گزارش می‌گردد.
+- پردازش‌های `msedgewebview2.exe` با پیمایش BFS روی درخت پردازش (`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`) از ریشهٔ PID همین برنامه **همراه با ردیابی PIDهای مشاهده‌شده در حالت باز** بررسی می‌شوند؛ خروج کامل تنها در صورت دریافت قطعی `Some(0)` (و هرگز در صورت خطای اسنپ‌شات `None`) ثبت می‌گردد.
+- شمارنده‌های `GDI Objects` و `USER Objects` از طریق `GetGuiResources` و هر دو معیار `Private Working Set` و `Private Bytes` در تمام نقاط عطف ثبت می‌شوند.
+- مصرف پردازنده بیکار (`idle_tray_cpu_percent`) صرفاً در حالت بسته بودن داشبورد (Tray-Only) اندازه‌گیری می‌شود و جدا از مصرف لحظه‌ای هنگام باز بودن UI نمایش داده می‌شود.
+- دیالوگ ذخیرهٔ فایل (`GetSaveFileNameW`) در یک پروسهٔ کمکی کوتاه‌عمر (`--internal-save-dialog`) اجرا می‌شود تا پس از بسته‌شدن دیالوگ، تمام DLLها و Handleهای Explorer/OneDrive به‌طور ۱۰۰٪ توسط سیستم‌عامل آزاد شوند و حافظهٔ پروسهٔ میزبان افزایش نیابد.
 
 ## ۴. ایزولاسیون امنیتی و حریم خصوصی
 

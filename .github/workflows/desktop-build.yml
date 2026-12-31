@@ -80,7 +80,7 @@ jobs:
           npm run build:preview
           cp ../scripts/preview-server.mjs dist-preview/preview-server.mjs
           cat <<'EOF' > dist-preview/README-PREVIEW.txt
-          Hyper Focus Desktop v0.0.1 — Browser UI Preview (Demonstration Data Only)
+          Hyper Focus Desktop v0.0.2 — Browser UI Preview (Demonstration Data Only)
 
           Run locally with Node.js (zero third-party dependencies required):
             node preview-server.mjs
@@ -244,12 +244,12 @@ jobs:
             exit 1
           }
 
-          $setupDest = "release-out\setup\HyperFocus-Desktop-0.0.1-x64-setup.exe"
+          $setupDest = "release-out\setup\HyperFocus-Desktop-0.0.2-x64-setup.exe"
           Copy-Item -Force $nsisSetup.FullName $setupDest
 
           Copy-Item -Force $exePath "portable-staging\hyper-focus.exe"
           @"
-          Hyper Focus Desktop v0.0.1 (Proof of Concept — Portable Windows x64)
+          Hyper Focus Desktop v0.0.2 (Proof of Concept — Portable Windows x64)
 
           Requirements:
           - Windows 10 (22H2+ recommended) or Windows 11 x64
@@ -266,7 +266,7 @@ jobs:
           - Use the system tray menu "خروج کامل" to terminate the application completely.
           "@ | Out-File -Encoding utf8 "portable-staging\README-PORTABLE.txt"
 
-          $portableZip = "release-out\portable\HyperFocus-Desktop-0.0.1-portable-x64.zip"
+          $portableZip = "release-out\portable\HyperFocus-Desktop-0.0.2-portable-x64.zip"
           Compress-Archive -Path "portable-staging\*" -DestinationPath $portableZip -Force
 
           $setupInfo = Get-Item $setupDest
@@ -278,12 +278,12 @@ jobs:
           $portableMb = [Math]::Round($portableInfo.Length / 1MB, 2)
 
           @"
-          $setupHash  HyperFocus-Desktop-0.0.1-x64-setup.exe
-          $portableHash  HyperFocus-Desktop-0.0.1-portable-x64.zip
+          $setupHash  HyperFocus-Desktop-0.0.2-x64-setup.exe
+          $portableHash  HyperFocus-Desktop-0.0.2-portable-x64.zip
 
           # Artifact Sizes:
-          # HyperFocus-Desktop-0.0.1-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
-          # HyperFocus-Desktop-0.0.1-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
+          # HyperFocus-Desktop-0.0.2-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
+          # HyperFocus-Desktop-0.0.2-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
           "@ | Out-File -Encoding utf8 "release-out\checksums\SHA256SUMS.txt"
 
           Write-Host "Setup size: $setupMb MB | Portable ZIP size: $portableMb MB"

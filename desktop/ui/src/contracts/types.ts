@@ -17,6 +17,7 @@ export type OverlayDismissReason =
   | 'auto_timeout5s'
   | 'escape_key'
   | 'close_button'
+  | 'system_close'
   | 'cancelled'
   | 'error';
 
@@ -51,7 +52,10 @@ export interface ProcessDiagnostics {
   initialTrayMemory: MemoryMeasurement | null;
   lastClosedHostMemory: MemoryMeasurement | null;
   cpuUsagePercent: number | null;
+  idleTrayCpuPercent: number | null;
   handleCount: number | null;
+  gdiObjectCount: number | null;
+  userObjectCount: number | null;
   threadCount: number | null;
   dashboardOpen: boolean;
   dashboardOpenCount: number;
@@ -80,6 +84,8 @@ export interface BenchmarkCycleSample {
   closedHostPrivateWsBytes: number | null;
   closedHostPrivateBytes: number | null;
   closedHandleCount: number | null;
+  closedGdiObjectCount: number | null;
+  closedUserObjectCount: number | null;
   closedWebview2ProcessCount: number | null;
   webview2ShutdownMs: number | null;
   error: string | null;
@@ -89,12 +95,24 @@ export interface BenchmarkMilestones {
   initialHostPrivateWsBytes: number | null;
   initialHostPrivateBytes: number | null;
   initialHandleCount: number | null;
+  initialGdiObjectCount: number | null;
+  initialUserObjectCount: number | null;
   afterFirstClosePrivateWsBytes: number | null;
+  afterFirstClosePrivateBytes: number | null;
   afterCycle10PrivateWsBytes: number | null;
+  afterCycle10PrivateBytes: number | null;
   afterCycle25PrivateWsBytes: number | null;
+  afterCycle25PrivateBytes: number | null;
   afterCycle50PrivateWsBytes: number | null;
+  afterCycle50PrivateBytes: number | null;
   growth10To50Bytes: number | null;
+  growth10To50PrivateBytes: number | null;
   handleDeltaInitialToEnd: number | null;
+  handleDelta10To50: number | null;
+  gdiDeltaInitialToEnd: number | null;
+  userDeltaInitialToEnd: number | null;
+  postSettleHandleCount: number | null;
+  postSettleIdleCpuPercent: number | null;
   maxWebview2ShutdownMs: number | null;
   errorCount: number;
 }

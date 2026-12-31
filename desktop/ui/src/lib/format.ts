@@ -49,6 +49,15 @@ export function formatCount(value: number | null | undefined): string {
   return toPersianDigits(Math.round(value));
 }
 
+export function formatSignedCount(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return 'در دسترس نیست';
+  }
+  const rounded = Math.round(value);
+  const sign = rounded > 0 ? '+' : rounded < 0 ? '−' : '';
+  return `${sign}${toPersianDigits(Math.abs(rounded))}`;
+}
+
 export function formatUptime(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(totalSec / 3600);
@@ -92,6 +101,8 @@ export function dismissReasonLabel(reason: OverlayDismissReason): string {
       return 'کلید Esc';
     case 'close_button':
       return 'دکمه بستن';
+    case 'system_close':
+      return 'بستن سیستمی (Alt+F4)';
     case 'cancelled':
       return 'لغوشده';
     case 'error':

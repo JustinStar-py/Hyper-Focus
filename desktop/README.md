@@ -1,4 +1,4 @@
-# Hyper Focus Desktop — v0.0.1 (Proof of Concept)
+# Hyper Focus Desktop — v0.0.2 (Proof of Concept)
 
 نسخه آزمایشی دسکتاپ **Hyper Focus** برای ویندوز x64 بر پایهٔ معماری ترکیبی **Hybrid B+**:
 - میزبان تک‌پروسهٔ بومی **Rust + Tauri v2** با رهاسازی کامل WebView2 هنگام بستن داشبورد

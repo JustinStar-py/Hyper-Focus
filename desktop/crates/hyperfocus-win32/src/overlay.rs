@@ -23,8 +23,8 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW,
         SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, BN_CLICKED, BS_PUSHBUTTON,
-        CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, SW_SHOW, WM_COMMAND, WM_DESTROY, WM_KEYDOWN,
-        WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYOUTRTL, WS_EX_TOOLWINDOW,
+        CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+        WM_KEYDOWN, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYOUTRTL, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
 
@@ -131,6 +131,9 @@ mod imp {
         let windows_to_close = SESSION.with(|cell| {
             let mut opt = cell.borrow_mut();
             if let Some(session) = opt.as_mut() {
+                if session.dismiss_reason.is_some() && session.windows.is_empty() {
+                    return Vec::new();
+                }
                 if session.dismiss_reason.is_none() {
                     session.dismiss_reason = Some(reason);
                 }
@@ -397,7 +400,24 @@ mod imp {
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
-            WM_DESTROY => LRESULT(0),
+            WM_CLOSE => {
+                // Handle Alt+F4 or external system close across all monitor overlays cleanly.
+                dismiss_all(OverlayDismissReason::SystemClose);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                // Defensive cleanup in case a window is destroyed externally without WM_CLOSE.
+                let needs_cleanup = SESSION.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| s.dismiss_reason.is_none() || !s.windows.is_empty())
+                        .unwrap_or(false)
+                });
+                if needs_cleanup {
+                    dismiss_all(OverlayDismissReason::SystemClose);
+                }
+                LRESULT(0)
+            }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }

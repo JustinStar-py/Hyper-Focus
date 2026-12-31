@@ -2,15 +2,20 @@
 mod imp {
     use hyperfocus_core::ExportFormat;
     use std::mem::size_of;
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
+    use std::process::Command;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::UI::Controls::Dialogs::{
         GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
-    /// Opens the native Windows Save File dialog so the user explicitly chooses
-    /// where to write the benchmark report (without exposing filesystem capabilities to WebView).
-    pub fn pick_save_report_path(
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// Opens the native Windows Save File dialog directly inside the current process.
+    /// Intended to be called ONLY from the short-lived `--internal-save-dialog` child helper
+    /// so Windows Explorer/OneDrive shell extensions never bloat the long-lived tray host.
+    pub fn pick_save_report_path_in_process(
         format: ExportFormat,
         default_filename: &str,
     ) -> Result<Option<PathBuf>, String> {
@@ -66,12 +71,50 @@ mod imp {
             Ok(Some(PathBuf::from(selected)))
         }
     }
+
+    /// Runs the native Windows Save File dialog in an isolated short-lived self-reexec child process.
+    /// When the dialog closes, the OS reclaims 100% of shell32/OneDrive/Explorer COM memory and handles.
+    pub fn pick_save_report_path(
+        format: ExportFormat,
+        default_filename: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("تشخیص مسیر فایل اجرایی برای دیالوگ ذخیره ناموفق بود: {e}"))?;
+        let fmt_arg = match format {
+            ExportFormat::Csv => "csv",
+            ExportFormat::Json => "json",
+        };
+
+        let output = Command::new(exe)
+            .args(["--internal-save-dialog", fmt_arg, default_filename])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("اجرای پروسه کمکی دیالوگ ذخیره ناموفق بود: {e}"))?;
+
+        if !output.status.success() {
+            return Err("پروسه کمکی دیالوگ ذخیره با خطا متوقف شد.".to_string());
+        }
+
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if chosen.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(chosen)))
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
     use hyperfocus_core::ExportFormat;
     use std::path::PathBuf;
+
+    pub fn pick_save_report_path_in_process(
+        _format: ExportFormat,
+        _default_filename: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        Err("دیالوگ ذخیره بومی فقط در ویندوز پشتیبانی می‌شود.".to_string())
+    }
 
     pub fn pick_save_report_path(
         _format: ExportFormat,
@@ -81,4 +124,4 @@ mod imp {
     }
 }
 
-pub use imp::pick_save_report_path;
+pub use imp::{pick_save_report_path, pick_save_report_path_in_process};

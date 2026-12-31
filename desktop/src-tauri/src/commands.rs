@@ -2,7 +2,7 @@ use crate::benchmark::start_cycle_benchmark;
 use crate::state::AppState;
 use hyperfocus_core::{
     report_to_csv, report_to_json, sanitize_diagnostic_text, BenchmarkConfig, BenchmarkReport,
-    DiagnosticEntry, ExportFormat, OverlayExperimentResult, ProcessDiagnostics,
+    DiagnosticEntry, ExportFormat, MemoryMeasurement, OverlayExperimentResult, ProcessDiagnostics,
     MAX_BENCHMARK_CYCLES,
 };
 use hyperfocus_win32::{pick_save_report_path, run_focus_overlay_experiment};
@@ -32,8 +32,13 @@ pub fn run_memory_probe(state: State<'_, AppState>) -> ProcessDiagnostics {
         "INFO",
         "memory",
         format!(
-            "نمونه‌برداری حافظه ثبت شد (Host Private WS: {:?} B، WebView2: {:?} پردازش).",
-            diag.host_memory.private_working_set_bytes, diag.webview2_process_count
+            "نمونه‌برداری حافظه ثبت شد (Private WS: {:?} B، Private Bytes: {:?} B، Handles: {:?}، GDI: {:?}، USER: {:?}، WebView2: {:?}).",
+            diag.host_memory.private_working_set_bytes,
+            diag.host_memory.private_bytes,
+            diag.handle_count,
+            diag.gdi_object_count,
+            diag.user_object_count,
+            diag.webview2_process_count
         ),
     );
     diag
@@ -92,10 +97,11 @@ pub async fn trigger_focus_overlay(app: AppHandle) -> Result<OverlayExperimentRe
         "INFO",
         "overlay",
         format!(
-            "صفحه تمرکز بسته شد (مانیتورها: {}، ساخت: {:.1}ms، نخستین ترسیم: {:?}ms).",
+            "صفحه تمرکز بسته شد (مانیتورها: {}، ساخت: {:.1}ms، نخستین ترسیم: {:?}ms، دلیل: {:?}).",
             result.monitor_count,
             result.creation_ms,
-            result.first_paint_ms.map(|v| (v * 10.0).round() / 10.0)
+            result.first_paint_ms.map(|v| (v * 10.0).round() / 10.0),
+            result.dismiss_reason
         ),
     );
     Ok(result)
@@ -129,6 +135,7 @@ pub async fn export_report(
     app: AppHandle,
     format: ExportFormat,
 ) -> Result<ExportReportResult, String> {
+    let (before_host, _) = app.state::<AppState>().sample_metrics_tracking_wv2();
     let report = app.state::<AppState>().snapshot_benchmark();
     let payload = match format {
         ExportFormat::Csv => report_to_csv(&report),
@@ -142,6 +149,8 @@ pub async fn export_report(
         ExportFormat::Json => "hyperfocus-poc-benchmark.json",
     };
 
+    // Runs in an isolated short-lived helper process so Explorer/OneDrive shell extensions
+    // never load into the long-lived tray host process.
     let selected =
         tauri::async_runtime::spawn_blocking(move || pick_save_report_path(format, default_name))
             .await
@@ -160,6 +169,18 @@ pub async fn export_report(
     std::fs::write(&path, payload.as_bytes())
         .map_err(|e| sanitize_diagnostic_text(&format!("ذخیره فایل گزارش ناموفق بود: {e}")))?;
 
+    let (after_host, _) = app.state::<AppState>().sample_metrics_tracking_wv2();
+    let before_priv_mb = before_host
+        .memory
+        .private_bytes
+        .map(MemoryMeasurement::bytes_to_mb)
+        .unwrap_or(0.0);
+    let after_priv_mb = after_host
+        .memory
+        .private_bytes
+        .map(MemoryMeasurement::bytes_to_mb)
+        .unwrap_or(0.0);
+
     let safe_file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -169,8 +190,8 @@ pub async fn export_report(
         "INFO",
         "export",
         format!(
-            "گزارش آزمایشی با فرمت {:?} ذخیره شد ({bytes_len} بایت).",
-            format
+            "گزارش {:?} با دیالوگ ایزوله ذخیره شد ({bytes_len} بایت · PrivateBytes: {before_priv_mb:.2}→{after_priv_mb:.2} MB · Handles: {:?}→{:?}).",
+            format, before_host.handle_count, after_host.handle_count
         ),
     );
 

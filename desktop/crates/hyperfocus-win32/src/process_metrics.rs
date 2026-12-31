@@ -5,12 +5,15 @@ pub struct HostMetricsSample {
     pub pid: u32,
     pub memory: MemoryMeasurement,
     pub handle_count: Option<u32>,
+    pub gdi_object_count: Option<u32>,
+    pub user_object_count: Option<u32>,
     pub thread_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct WebView2MetricsSample {
     pub process_count: Option<u32>,
+    pub pids: Vec<u32>,
     pub memory: MemoryMeasurement,
 }
 
@@ -37,8 +40,9 @@ mod imp {
         PROCESS_MEMORY_COUNTERS_EX2,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, GetProcessTimes,
-        GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, GetCurrentProcessId, GetGuiResources, GetProcessHandleCount,
+        GetProcessTimes, GetSystemTimes, OpenProcess, GR_GDIOBJECTS, GR_USEROBJECTS,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     struct OwnedHandle(HANDLE);
@@ -149,7 +153,7 @@ mod imp {
     }
 
     pub fn sample_host_and_owned_webview2(
-        tracked_browser_pids: &[u32],
+        tracked_wv2_pids: &[u32],
     ) -> (HostMetricsSample, WebView2MetricsSample) {
         // SAFETY: GetCurrentProcessId and GetCurrentProcess return pseudo-handle / PID without ownership.
         let current_pid = unsafe { GetCurrentProcessId() };
@@ -162,6 +166,10 @@ mod imp {
         let handle_count = unsafe { GetProcessHandleCount(current_handle, &mut handles) }
             .ok()
             .map(|_| handles);
+
+        // SAFETY: `GetGuiResources` on the current process pseudo-handle requires no special rights.
+        let gdi_object_count = Some(unsafe { GetGuiResources(current_handle, GR_GDIOBJECTS) });
+        let user_object_count = Some(unsafe { GetGuiResources(current_handle, GR_USEROBJECTS) });
 
         let snapshot = snapshot_processes();
         let thread_count = snapshot.as_ref().and_then(|rows| {
@@ -182,16 +190,23 @@ mod imp {
                     by_pid.insert(row.pid, row);
                 }
 
-                // BFS rooted strictly at this Hyper Focus host PID (plus any browser PID reported
-                // directly by WebView2 COM for our own window) so unrelated Edge or other WebView2
-                // apps are never counted.
+                // BFS rooted at this Hyper Focus host PID PLUS any previously observed owned
+                // `msedgewebview2.exe` PIDs that are still alive in the OS process table.
+                // Tracking previously observed PIDs prevents a false-positive `0` if the browser
+                // process exits slightly before one of its child GPU/renderer processes.
                 let mut queue = VecDeque::new();
                 let mut visited = HashSet::new();
                 queue.push_back(current_pid);
                 visited.insert(current_pid);
-                for &bpid in tracked_browser_pids {
-                    if bpid != 0 && by_pid.contains_key(&bpid) && visited.insert(bpid) {
-                        queue.push_back(bpid);
+                for &known_pid in tracked_wv2_pids {
+                    if known_pid != 0 && known_pid != current_pid {
+                        if let Some(row) = by_pid.get(&known_pid) {
+                            if row.exe_name.eq_ignore_ascii_case("msedgewebview2.exe")
+                                && visited.insert(known_pid)
+                            {
+                                queue.push_back(known_pid);
+                            }
+                        }
                     }
                 }
 
@@ -206,13 +221,11 @@ mod imp {
                     }
                     if let Some(children) = children_by_parent.get(&pid) {
                         for child in children {
-                            if visited.insert(child.pid) {
-                                // Only traverse descendants of our host or its msedgewebview2 tree.
-                                if pid == current_pid
-                                    || child.exe_name.eq_ignore_ascii_case("msedgewebview2.exe")
-                                {
-                                    queue.push_back(child.pid);
-                                }
+                            if visited.insert(child.pid)
+                                && (pid == current_pid
+                                    || child.exe_name.eq_ignore_ascii_case("msedgewebview2.exe"))
+                            {
+                                queue.push_back(child.pid);
                             }
                         }
                     }
@@ -232,6 +245,7 @@ mod imp {
 
                 WebView2MetricsSample {
                     process_count: Some(owned_wv2_pids.len() as u32),
+                    pids: owned_wv2_pids,
                     memory: total_mem,
                 }
             }
@@ -243,6 +257,8 @@ mod imp {
                 pid: current_pid,
                 memory: host_memory,
                 handle_count,
+                gdi_object_count,
+                user_object_count,
                 thread_count,
             },
             webview2,
@@ -309,13 +325,15 @@ mod imp {
     use hyperfocus_core::MemoryMeasurement;
 
     pub fn sample_host_and_owned_webview2(
-        _tracked_browser_pids: &[u32],
+        _tracked_wv2_pids: &[u32],
     ) -> (HostMetricsSample, WebView2MetricsSample) {
         (
             HostMetricsSample {
                 pid: std::process::id(),
                 memory: MemoryMeasurement::default(),
                 handle_count: None,
+                gdi_object_count: None,
+                user_object_count: None,
                 thread_count: None,
             },
             WebView2MetricsSample::default(),

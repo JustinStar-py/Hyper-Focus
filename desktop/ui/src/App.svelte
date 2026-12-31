@@ -17,6 +17,7 @@
     formatMb,
     formatMs,
     formatPercent,
+    formatSignedCount,
     formatSignedMb,
     formatUptime,
     targetStatusLabel,
@@ -86,7 +87,7 @@
     try {
       diag = await backend.runMemoryProbe();
       logs = await backend.getDiagnosticLogs();
-      showNotice('success', 'نمونه‌برداری لحظه‌ای حافظه با موفقیت ثبت شد.');
+      showNotice('success', 'نمونه‌برداری لحظه‌ای حافظه و منابع با موفقیت ثبت شد.');
     } catch (err) {
       showNotice('error', `خطا در نمونه‌برداری حافظه: ${String(err)}`);
     } finally {
@@ -162,7 +163,7 @@
       logs = await backend.getDiagnosticLogs();
       showNotice(
         'info',
-        `آزمایش ${toPersianDigits(selectedCycles)} مرحله‌ای آغاز شد. پنجره داشبورد به‌صورت خودکار باز و بسته می‌شود.`,
+        `آزمایش ${toPersianDigits(selectedCycles)} مرحله‌ای آغاز شد. برای لغو حین اجرا می‌توانید از منوی سینی سیستم نیز استفاده کنید.`,
       );
     } catch (err) {
       showNotice('error', `شروع آزمایش چرخه‌ای ناموفق بود: ${String(err)}`);
@@ -189,7 +190,7 @@
       if (res.saved) {
         showNotice(
           'success',
-          `گزارش ${format.toUpperCase()} با موفقیت ذخیره شد (${res.fileName ?? ''}).`,
+          `گزارش ${format.toUpperCase()} با دیالوگ ایزوله ذخیره شد (${res.fileName ?? ''}).`,
         );
       } else {
         showNotice('info', 'ذخیره گزارش توسط کاربر لغو شد.');
@@ -316,7 +317,7 @@
       </div>
       <div class="brand-text">
         <h1>هایپرفوکوس</h1>
-        <p class="version-tag">نسخه آزمایشی ۰.۰.۱</p>
+        <p class="version-tag">نسخه آزمایشی ۰.۰.۲</p>
       </div>
     </div>
 
@@ -455,7 +456,7 @@
           <dl class="kv-list tabular">
             <div>
               <dt>بستر اجرا</dt>
-              <dd>{diag.platform}</dd>
+              <dd><span dir="ltr">{diag.platform}</span></dd>
             </div>
             <div>
               <dt>شناسه پردازش (PID)</dt>
@@ -515,11 +516,17 @@
         </div>
         <div class="split-bar" aria-label="نسبت حافظه میزبان به WebView2">
           <div class="split-host" style:width={`${Math.max(4, hostSharePct)}%`}></div>
-          <div class="split-wv2" style:width={`${Math.max(0, 100 - Math.max(4, hostSharePct))}%`}></div>
+          <div
+            class="split-wv2"
+            style:width={`${Math.max(0, 100 - Math.max(4, hostSharePct))}%`}
+          ></div>
         </div>
         <div class="split-legend">
           <span><i class="swatch swatch-host"></i>پروسه میزبان Rust (بخش ماندگار در Tray)</span>
-          <span><i class="swatch swatch-wv2"></i>پردازش‌های WebView2 (بخش موقت؛ آزادشده پس از بستن داشبورد)</span>
+          <span>
+            <i class="swatch swatch-wv2"></i>پردازش‌های WebView2 (بخش موقت؛ آزادشده پس از بستن
+            داشبورد)
+          </span>
         </div>
       </section>
 
@@ -575,7 +582,7 @@
         <article class="panel panel-elevated">
           <div class="panel-head">
             <h3>پروسه میزبان Rust</h3>
-            <span class="badge badge-accent">hyper-focus.exe</span>
+            <span class="badge badge-accent" dir="ltr">hyper-focus.exe</span>
           </div>
           <dl class="kv-list tabular">
             <div>
@@ -587,28 +594,44 @@
               <dd>{formatMb(diag.hostMemory.privateBytes)}</dd>
             </div>
             <div>
-              <dt>حافظه اولیه در حالت Tray (--background)</dt>
+              <dt>
+                حافظه اولیه در حالت Tray (<code class="ltr-inline" dir="ltr">--background</code>)
+              </dt>
               <dd>
-                {diag.initialTrayMemory
-                  ? formatMb(diag.initialTrayMemory.privateWorkingSetBytes)
-                  : 'با --background اجرا نشده'}
+                {#if diag.initialTrayMemory}
+                  {formatMb(diag.initialTrayMemory.privateWorkingSetBytes)}
+                {:else}
+                  با <code class="ltr-inline" dir="ltr">--background</code> اجرا نشده
+                {/if}
               </dd>
             </div>
             <div>
-              <dt>حافظه پس از آخرین بستن داشبورد</dt>
+              <dt>حافظه پس از آخرین بستن داشبورد (Private WS / Bytes)</dt>
               <dd>
-                {diag.lastClosedHostMemory
-                  ? formatMb(diag.lastClosedHostMemory.privateWorkingSetBytes)
-                  : 'هنوز بسته نشده'}
+                {#if diag.lastClosedHostMemory}
+                  {formatMb(diag.lastClosedHostMemory.privateWorkingSetBytes)} · {formatMb(
+                    diag.lastClosedHostMemory.privateBytes,
+                  )}
+                {:else}
+                  هنوز بسته نشده
+                {/if}
               </dd>
             </div>
             <div>
-              <dt>مصرف پردازنده</dt>
+              <dt>مصرف پردازنده بیکار در حالت Tray</dt>
+              <dd>{formatPercent(diag.idleTrayCpuPercent)}</dd>
+            </div>
+            <div>
+              <dt>مصرف لحظه‌ای پردازنده (هنگام باز بودن UI)</dt>
               <dd>{formatPercent(diag.cpuUsagePercent)}</dd>
             </div>
             <div>
-              <dt>تعداد Handleها</dt>
-              <dd>{formatCount(diag.handleCount)}</dd>
+              <dt>تعداد Handle / اشیای GDI / اشیای USER</dt>
+              <dd>
+                {formatCount(diag.handleCount)} · GDI {formatCount(diag.gdiObjectCount)} · USER {formatCount(
+                  diag.userObjectCount,
+                )}
+              </dd>
             </div>
             <div>
               <dt>تعداد Threadها</dt>
@@ -620,7 +643,7 @@
         <article class="panel">
           <div class="panel-head">
             <h3>پردازش‌های WebView2 متعلق به برنامه</h3>
-            <span class="badge badge-muted">msedgewebview2.exe</span>
+            <span class="badge badge-muted" dir="ltr">msedgewebview2.exe</span>
           </div>
           <dl class="kv-list tabular">
             <div>
@@ -645,15 +668,15 @@
             </div>
           </dl>
           <p class="footnote">
-            شمارش WebView2 فقط از ریشه پردازش همین برنامه انجام می‌شود تا مرورگر Edge یا سایر
-            برنامه‌های ویندوز در آمار دخالت نکنند.
+            شمارش WebView2 با ردیابی PIDهای مشاهده‌شده از ریشه پردازش همین برنامه انجام می‌شود تا نه
+            مرورگر Edge دخالت کند و نه خروج زودهنگام پروسه والد باعث ثبت موفقیت کاذب شود.
           </p>
         </article>
       </section>
 
       <section class="panel">
         <div class="panel-head">
-          <h3>ارزیابی اهداف مهندسی نسخه ۰.۰.۱</h3>
+          <h3>ارزیابی اهداف مهندسی نسخه ۰.۰.۲</h3>
           <span class="muted">اهداف آزمایش‌نشده هرگز به‌عنوان موفق علامت نمی‌خورند</span>
         </div>
         <div class="table-wrap">
@@ -712,8 +735,10 @@
               <div>
                 <h3>آزمایش صفحه تمرکز بومی (Native Win32 Overlay)</h3>
                 <p class="muted">
-                  نمایش پنجره بومی Win32 مستقل از WebView2 روی تمام مانیتورها با احترام به DPI، کلید
-                  Esc، دکمه بستن و خروج خودکار پس از ۵ ثانیه. هیچ برنامه‌ای مسدود یا بسته نمی‌شود.
+                  نمایش پنجره بومی Win32 مستقل از WebView2 روی تمام مانیتورها با احترام به DPI،
+                  پشتیبانی کامل از <code class="ltr-inline" dir="ltr">Esc</code>،
+                  <code class="ltr-inline" dir="ltr">Alt+F4</code>، دکمه بستن و خروج خودکار پس از ۵
+                  ثانیه. هیچ برنامه‌ای مسدود یا بسته نمی‌شود.
                 </p>
               </div>
             </div>
@@ -761,9 +786,9 @@
               <div>
                 <h3>آزمایش شناسایی برنامه فعال (رویدادمحور)</h3>
                 <p class="muted">
-                  با استفاده از SetWinEventHook بدون حلقه Polling؛ فقط نام فایل اجرایی نمایش داده
-                  می‌شود و هیچ عنوان پنجره، متن، کلید صفحه‌کلید، اسکرین‌شات یا تاریخچه‌ای ذخیره
-                  نمی‌شود.
+                  با استفاده از <code class="ltr-inline" dir="ltr">SetWinEventHook</code> بدون حلقه
+                  Polling؛ فقط نام فایل اجرایی نمایش داده می‌شود و هیچ عنوان پنجره، متن، کلید
+                  صفحه‌کلید، اسکرین‌شات یا تاریخچه‌ای ذخیره نمی‌شود.
                 </p>
               </div>
             </div>
@@ -790,7 +815,10 @@
                 <span class="badge badge-success">
                   {foregroundKindLabel(diag.currentForeground.appKind)}
                 </span>
-                <code class="mono-val">{diag.currentForeground.executableName}</code>
+                <code class="mono-val" dir="auto">{diag.currentForeground.executableName}</code>
+                {#if diag.isPreviewMock}
+                  <span class="badge badge-warn">داده نمایشی</span>
+                {/if}
               </div>
             {:else}
               <span class="muted">پایش فعال است؛ برای مشاهده تغییر، به یک پنجره دیگر بروید.</span>
@@ -812,7 +840,8 @@
                 <h3>آزمایش ۵۰ مرحله‌ای باز و بسته شدن داشبورد</h3>
                 <p class="muted">
                   پنجره داشبورد به‌صورت متوالی ساخته و کاملاً تخریب می‌شود تا رهایی حافظه WebView2،
-                  ثبات Handleها و نبود نشت منابع بررسی شود. قابل لغو در هر لحظه.
+                  ثبات Handleها و اشیای GDI/USER و CPU بیکار پس از پایان بررسی شود. قابل لغو از
+                  داشبورد یا منوی سینی سیستم.
                 </p>
               </div>
             </div>
@@ -865,36 +894,64 @@
 
             <dl class="inline-metrics tabular">
               <div>
-                <dt>حافظه اولیه میزبان</dt>
-                <dd>{formatMb(benchmark.milestones.initialHostPrivateWsBytes)}</dd>
+                <dt>حافظه اولیه میزبان (WS / Bytes)</dt>
+                <dd>
+                  {formatMb(benchmark.milestones.initialHostPrivateWsBytes)} · {formatMb(
+                    benchmark.milestones.initialHostPrivateBytes,
+                  )}
+                </dd>
               </div>
               <div>
-                <dt>پس از نخستین بستن</dt>
+                <dt>پس از نخستین بستن (WS)</dt>
                 <dd>{formatMb(benchmark.milestones.afterFirstClosePrivateWsBytes)}</dd>
               </div>
               <div>
-                <dt>پس از چرخه ۱۰</dt>
+                <dt>پس از چرخه ۱۰ (WS)</dt>
                 <dd>{formatMb(benchmark.milestones.afterCycle10PrivateWsBytes)}</dd>
               </div>
               <div>
-                <dt>پس از چرخه ۲۵</dt>
+                <dt>پس از چرخه ۲۵ (WS)</dt>
                 <dd>{formatMb(benchmark.milestones.afterCycle25PrivateWsBytes)}</dd>
               </div>
               <div>
-                <dt>پس از چرخه ۵۰</dt>
-                <dd>{formatMb(benchmark.milestones.afterCycle50PrivateWsBytes)}</dd>
+                <dt>پس از چرخه ۵۰ (WS / Bytes)</dt>
+                <dd>
+                  {formatMb(benchmark.milestones.afterCycle50PrivateWsBytes)} · {formatMb(
+                    benchmark.milestones.afterCycle50PrivateBytes,
+                  )}
+                </dd>
               </div>
               <div>
-                <dt>رشد حافظه (۱۰ تا ۵۰)</dt>
-                <dd>{formatSignedMb(benchmark.milestones.growth10To50Bytes)}</dd>
+                <dt>رشد حافظه ۱۰ تا ۵۰ (WS / Bytes)</dt>
+                <dd>
+                  {formatSignedMb(benchmark.milestones.growth10To50Bytes)} · {formatSignedMb(
+                    benchmark.milestones.growth10To50PrivateBytes,
+                  )}
+                </dd>
               </div>
               <div>
-                <dt>تغییر Handle</dt>
-                <dd>{formatCount(benchmark.milestones.handleDeltaInitialToEnd)}</dd>
+                <dt>تغییر Handle (کل / ۱۰ تا ۵۰)</dt>
+                <dd>
+                  {formatSignedCount(benchmark.milestones.handleDeltaInitialToEnd)} · {formatSignedCount(
+                    benchmark.milestones.handleDelta10To50,
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>تغییر GDI / USER · Handle پس از ۳ ثانیه</dt>
+                <dd>
+                  {formatSignedCount(benchmark.milestones.gdiDeltaInitialToEnd)} / {formatSignedCount(
+                    benchmark.milestones.userDeltaInitialToEnd,
+                  )} · {formatCount(benchmark.milestones.postSettleHandleCount)}
+                </dd>
               </div>
               <div>
                 <dt>بیشینه خروج WebView2</dt>
                 <dd>{formatMs(benchmark.milestones.maxWebview2ShutdownMs)}</dd>
+              </div>
+              <div>
+                <dt>CPU بیکار پس از آزمایش (Tray)</dt>
+                <dd>{formatPercent(benchmark.milestones.postSettleIdleCpuPercent)}</dd>
               </div>
             </dl>
           {/if}
@@ -904,7 +961,9 @@
       <section class="panel">
         <div class="panel-head">
           <h3>خروجی گزارش و ابزار عیب‌یابی</h3>
-          <span class="muted">بدون اطلاعات شخصی، عنوان پنجره یا مسیر کاربری</span>
+          <span class="muted">
+            دیالوگ ذخیره در پروسه کمکی ایزوله اجرا می‌شود تا حافظه میزبان افزایش نیابد
+          </span>
         </div>
         <div class="action-row">
           <button
@@ -951,11 +1010,12 @@
                 <tr>
                   <th>چرخه</th>
                   <th>ساخت پنجره</th>
-                  <th>میزبان (بسته)</th>
-                  <th>WebView2 (باز)</th>
-                  <th>WebView2 (بسته)</th>
+                  <th>میزبان WS (بسته)</th>
+                  <th>میزبان Bytes (بسته)</th>
+                  <th>WebView2 (باز/بسته)</th>
                   <th>خروج WebView2</th>
                   <th>Handle</th>
+                  <th>GDI / USER</th>
                   <th>خطا</th>
                 </tr>
               </thead>
@@ -965,10 +1025,19 @@
                     <td>{toPersianDigits(row.cycle)}</td>
                     <td>{formatMs(row.dashboardCreationMs)}</td>
                     <td>{formatMb(row.closedHostPrivateWsBytes)}</td>
-                    <td>{formatCount(row.openWebview2ProcessCount)}</td>
-                    <td>{formatCount(row.closedWebview2ProcessCount)}</td>
+                    <td>{formatMb(row.closedHostPrivateBytes)}</td>
+                    <td>
+                      {formatCount(row.openWebview2ProcessCount)} / {formatCount(
+                        row.closedWebview2ProcessCount,
+                      )}
+                    </td>
                     <td>{formatMs(row.webview2ShutdownMs)}</td>
                     <td>{formatCount(row.closedHandleCount)}</td>
+                    <td>
+                      {formatCount(row.closedGdiObjectCount)} / {formatCount(
+                        row.closedUserObjectCount,
+                      )}
+                    </td>
                     <td class={row.error ? 'text-danger' : 'muted'}>{row.error ?? '—'}</td>
                   </tr>
                 {/each}
@@ -1357,6 +1426,13 @@
     flex-shrink: 0;
   }
 
+  .ltr-inline {
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+    unicode-bidi: isolate;
+    color: var(--ink);
+  }
+
   .kv-list {
     margin: 0;
     display: flex;
@@ -1411,7 +1487,7 @@
   .inline-metrics dd {
     margin: 4px 0 0;
     font-weight: 700;
-    font-size: 14px;
+    font-size: 13.5px;
   }
 
   .split-bar {
@@ -1582,8 +1658,7 @@
     font-family: var(--font-mono);
     font-size: 13px;
     color: var(--ink);
-    direction: ltr;
-    unicode-bidi: isolate;
+    unicode-bidi: plaintext;
   }
 
   .progress-block {

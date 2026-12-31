@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-pub const APP_VERSION: &str = "0.0.1";
+pub const APP_VERSION: &str = "0.0.2";
 pub const MAX_BENCHMARK_CYCLES: u32 = 50;
 pub const MAX_DIAGNOSTIC_LOG_ENTRIES: usize = 50;
 
@@ -78,6 +78,7 @@ pub enum OverlayDismissReason {
     AutoTimeout5s,
     EscapeKey,
     CloseButton,
+    SystemClose,
     Cancelled,
     Error,
 }
@@ -125,8 +126,13 @@ pub struct ProcessDiagnostics {
     pub host_memory: MemoryMeasurement,
     pub initial_tray_memory: Option<MemoryMeasurement>,
     pub last_closed_host_memory: Option<MemoryMeasurement>,
+    /// Live CPU delta while inspecting (informational only; not used to judge idle tray target).
     pub cpu_usage_percent: Option<f64>,
+    /// Idle CPU measured strictly while dashboard is closed (tray-only state).
+    pub idle_tray_cpu_percent: Option<f64>,
     pub handle_count: Option<u32>,
+    pub gdi_object_count: Option<u32>,
+    pub user_object_count: Option<u32>,
     pub thread_count: Option<u32>,
     pub dashboard_open: bool,
     pub dashboard_open_count: u64,
@@ -206,23 +212,37 @@ pub struct BenchmarkCycleSample {
     pub closed_host_private_ws_bytes: Option<u64>,
     pub closed_host_private_bytes: Option<u64>,
     pub closed_handle_count: Option<u32>,
+    pub closed_gdi_object_count: Option<u32>,
+    pub closed_user_object_count: Option<u32>,
     pub closed_webview2_process_count: Option<u32>,
     pub webview2_shutdown_ms: Option<u64>,
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchmarkMilestones {
     pub initial_host_private_ws_bytes: Option<u64>,
     pub initial_host_private_bytes: Option<u64>,
     pub initial_handle_count: Option<u32>,
+    pub initial_gdi_object_count: Option<u32>,
+    pub initial_user_object_count: Option<u32>,
     pub after_first_close_private_ws_bytes: Option<u64>,
+    pub after_first_close_private_bytes: Option<u64>,
     pub after_cycle_10_private_ws_bytes: Option<u64>,
+    pub after_cycle_10_private_bytes: Option<u64>,
     pub after_cycle_25_private_ws_bytes: Option<u64>,
+    pub after_cycle_25_private_bytes: Option<u64>,
     pub after_cycle_50_private_ws_bytes: Option<u64>,
+    pub after_cycle_50_private_bytes: Option<u64>,
     pub growth_10_to_50_bytes: Option<i64>,
+    pub growth_10_to_50_private_bytes: Option<i64>,
     pub handle_delta_initial_to_end: Option<i64>,
+    pub handle_delta_10_to_50: Option<i64>,
+    pub gdi_delta_initial_to_end: Option<i64>,
+    pub user_delta_initial_to_end: Option<i64>,
+    pub post_settle_handle_count: Option<u32>,
+    pub post_settle_idle_cpu_percent: Option<f64>,
     pub max_webview2_shutdown_ms: Option<u64>,
     pub error_count: u32,
 }
@@ -247,7 +267,7 @@ pub struct BenchmarkReport {
 impl BenchmarkReport {
     pub fn idle() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             app_version: APP_VERSION.to_string(),
             is_preview_mock: false,
             state: BenchmarkState::Idle,
@@ -349,43 +369,90 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
     out
 }
 
+pub struct InitialBaseline {
+    pub memory: MemoryMeasurement,
+    pub handle_count: Option<u32>,
+    pub gdi_object_count: Option<u32>,
+    pub user_object_count: Option<u32>,
+}
+
 pub fn compute_milestones(
-    initial_host_memory: MemoryMeasurement,
-    initial_handle_count: Option<u32>,
+    baseline: &InitialBaseline,
     samples: &[BenchmarkCycleSample],
+    post_settle_handle_count: Option<u32>,
+    post_settle_idle_cpu_percent: Option<f64>,
 ) -> BenchmarkMilestones {
     let sample_at = |cycle: u32| samples.iter().find(|s| s.cycle == cycle);
 
-    let after_first = sample_at(1).and_then(|s| s.closed_host_private_ws_bytes);
-    let after_10 = sample_at(10).and_then(|s| s.closed_host_private_ws_bytes);
-    let after_25 = sample_at(25).and_then(|s| s.closed_host_private_ws_bytes);
-    let after_50 = sample_at(50).and_then(|s| s.closed_host_private_ws_bytes);
+    let after_first_ws = sample_at(1).and_then(|s| s.closed_host_private_ws_bytes);
+    let after_first_priv = sample_at(1).and_then(|s| s.closed_host_private_bytes);
+    let after_10_ws = sample_at(10).and_then(|s| s.closed_host_private_ws_bytes);
+    let after_10_priv = sample_at(10).and_then(|s| s.closed_host_private_bytes);
+    let after_25_ws = sample_at(25).and_then(|s| s.closed_host_private_ws_bytes);
+    let after_25_priv = sample_at(25).and_then(|s| s.closed_host_private_bytes);
+    let after_50_ws = sample_at(50).and_then(|s| s.closed_host_private_ws_bytes);
+    let after_50_priv = sample_at(50).and_then(|s| s.closed_host_private_bytes);
 
-    let growth_10_to_50_bytes = match (after_10, after_50) {
+    let growth_10_to_50_bytes = match (after_10_ws, after_50_ws) {
+        (Some(m10), Some(m50)) => Some(m50 as i64 - m10 as i64),
+        _ => None,
+    };
+
+    let growth_10_to_50_private_bytes = match (after_10_priv, after_50_priv) {
         (Some(m10), Some(m50)) => Some(m50 as i64 - m10 as i64),
         _ => None,
     };
 
     let last_handle = samples.last().and_then(|s| s.closed_handle_count);
-    let handle_delta_initial_to_end = match (initial_handle_count, last_handle) {
+    let handle_delta_initial_to_end = match (baseline.handle_count, last_handle) {
+        (Some(start), Some(end)) => Some(end as i64 - start as i64),
+        _ => None,
+    };
+
+    let handle_10 = sample_at(10).and_then(|s| s.closed_handle_count);
+    let handle_50 = sample_at(50).and_then(|s| s.closed_handle_count);
+    let handle_delta_10_to_50 = match (handle_10, handle_50) {
+        (Some(h10), Some(h50)) => Some(h50 as i64 - h10 as i64),
+        _ => None,
+    };
+
+    let last_gdi = samples.last().and_then(|s| s.closed_gdi_object_count);
+    let gdi_delta_initial_to_end = match (baseline.gdi_object_count, last_gdi) {
+        (Some(start), Some(end)) => Some(end as i64 - start as i64),
+        _ => None,
+    };
+
+    let last_user = samples.last().and_then(|s| s.closed_user_object_count);
+    let user_delta_initial_to_end = match (baseline.user_object_count, last_user) {
         (Some(start), Some(end)) => Some(end as i64 - start as i64),
         _ => None,
     };
 
     let max_webview2_shutdown_ms = samples.iter().filter_map(|s| s.webview2_shutdown_ms).max();
-
     let error_count = samples.iter().filter(|s| s.error.is_some()).count() as u32;
 
     BenchmarkMilestones {
-        initial_host_private_ws_bytes: initial_host_memory.private_working_set_bytes,
-        initial_host_private_bytes: initial_host_memory.private_bytes,
-        initial_handle_count,
-        after_first_close_private_ws_bytes: after_first,
-        after_cycle_10_private_ws_bytes: after_10,
-        after_cycle_25_private_ws_bytes: after_25,
-        after_cycle_50_private_ws_bytes: after_50,
+        initial_host_private_ws_bytes: baseline.memory.private_working_set_bytes,
+        initial_host_private_bytes: baseline.memory.private_bytes,
+        initial_handle_count: baseline.handle_count,
+        initial_gdi_object_count: baseline.gdi_object_count,
+        initial_user_object_count: baseline.user_object_count,
+        after_first_close_private_ws_bytes: after_first_ws,
+        after_first_close_private_bytes: after_first_priv,
+        after_cycle_10_private_ws_bytes: after_10_ws,
+        after_cycle_10_private_bytes: after_10_priv,
+        after_cycle_25_private_ws_bytes: after_25_ws,
+        after_cycle_25_private_bytes: after_25_priv,
+        after_cycle_50_private_ws_bytes: after_50_ws,
+        after_cycle_50_private_bytes: after_50_priv,
         growth_10_to_50_bytes,
+        growth_10_to_50_private_bytes,
         handle_delta_initial_to_end,
+        handle_delta_10_to_50,
+        gdi_delta_initial_to_end,
+        user_delta_initial_to_end,
+        post_settle_handle_count,
+        post_settle_idle_cpu_percent,
         max_webview2_shutdown_ms,
         error_count,
     }
@@ -396,9 +463,11 @@ pub struct TargetInputs {
     pub initial_tray_private_ws_bytes: Option<u64>,
     pub after_close_private_ws_bytes: Option<u64>,
     pub webview2_shutdown_ms: Option<u64>,
-    pub idle_cpu_percent: Option<f64>,
+    /// Must strictly be sampled while dashboard_open == false (tray-only state).
+    pub idle_tray_cpu_percent: Option<f64>,
     pub growth_10_to_50_bytes: Option<i64>,
     pub handle_delta_initial_to_end: Option<i64>,
+    pub handle_delta_10_to_50: Option<i64>,
     pub benchmark_completed_50: bool,
     pub overlay_first_paint_ms: Option<f64>,
     pub installer_size_mb: Option<f64>,
@@ -414,12 +483,13 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
         TargetEvaluation {
             id: "tray_initial_ram".to_string(),
             label_fa: "حافظه اولیه در حالت Tray".to_string(),
-            target_description_fa: "کمتر از ۱۸ مگابایت (شروع با --background)".to_string(),
+            target_description_fa: "کمتر از ۱۸ مگابایت (شروع با حالت پس‌زمینه)".to_string(),
             measured_value: None,
             unit: "MB".to_string(),
             status: TargetStatus::Untested,
             note_fa: Some(
-                "برای سنجش دقیق، برنامه باید با آرگومان --background اجرا شود.".to_string(),
+                "برای سنجش دقیق، برنامه باید با آرگومان پس‌زمینه (--background) اجرا شود."
+                    .to_string(),
             ),
         }
     } else if let Some(bytes) = inputs.initial_tray_private_ws_bytes {
@@ -456,7 +526,7 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
             TargetEvaluation {
                 id: "after_close_ram".to_string(),
                 label_fa: "حافظه پس از بستن داشبورد".to_string(),
-                target_description_fa: "کمتر از ۲۵ مگابایت".to_string(),
+                target_description_fa: "کمتر از ۲۵ مگابایت (Private WS)".to_string(),
                 measured_value: Some(mb),
                 unit: "MB".to_string(),
                 status: if mb < TARGET_AFTER_CLOSE_RAM_MB {
@@ -470,7 +540,7 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
         None => TargetEvaluation {
             id: "after_close_ram".to_string(),
             label_fa: "حافظه پس از بستن داشبورد".to_string(),
-            target_description_fa: "کمتر از ۲۵ مگابایت".to_string(),
+            target_description_fa: "کمتر از ۲۵ مگابایت (Private WS)".to_string(),
             measured_value: None,
             unit: "MB".to_string(),
             status: TargetStatus::Untested,
@@ -504,13 +574,13 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
         },
     });
 
-    // 4. Idle CPU < 0.1%
-    out.push(match inputs.idle_cpu_percent {
+    // 4. Idle CPU < 0.1% (evaluated strictly from Tray-Only closed-dashboard measurement)
+    out.push(match inputs.idle_tray_cpu_percent {
         Some(cpu) => {
             let v = round2(cpu);
             TargetEvaluation {
                 id: "idle_cpu".to_string(),
-                label_fa: "مصرف پردازنده در حالت بیکار".to_string(),
+                label_fa: "مصرف پردازنده در حالت بیکار (Tray)".to_string(),
                 target_description_fa: "کمتر از ۰.۱ درصد".to_string(),
                 measured_value: Some(v),
                 unit: "%".to_string(),
@@ -520,19 +590,22 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
                     TargetStatus::Fail
                 },
                 note_fa: Some(
-                    "اندازه‌گیری لحظه‌ای؛ برای ارزیابی واقعی باید در حالت Tray بررسی شود."
+                    "اندازه‌گیری‌شده در حالت بسته بودن داشبورد؛ برای تأیید نهایی آزمایش ۳۰ دقیقه‌ای توصیه می‌شود."
                         .to_string(),
                 ),
             }
         }
         None => TargetEvaluation {
             id: "idle_cpu".to_string(),
-            label_fa: "مصرف پردازنده در حالت بیکار".to_string(),
+            label_fa: "مصرف پردازنده در حالت بیکار (Tray)".to_string(),
             target_description_fa: "کمتر از ۰.۱ درصد".to_string(),
             measured_value: None,
             unit: "%".to_string(),
             status: TargetStatus::Untested,
-            note_fa: Some("نمونه دوم پردازنده هنوز ثبت نشده است.".to_string()),
+            note_fa: Some(
+                "پس از حداقل ۵ تا ۱۰ ثانیه ماندن برنامه در حالت بسته (Tray) سنجیده می‌شود."
+                    .to_string(),
+            ),
         },
     });
 
@@ -543,7 +616,7 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
             TargetEvaluation {
                 id: "growth_10_to_50".to_string(),
                 label_fa: "رشد حافظه بین چرخه ۱۰ تا ۵۰".to_string(),
-                target_description_fa: "کمتر از ۵ مگابایت".to_string(),
+                target_description_fa: "کمتر از ۵ مگابایت (Private WS)".to_string(),
                 measured_value: Some(mb),
                 unit: "MB".to_string(),
                 status: if mb < TARGET_GROWTH_10_TO_50_MB {
@@ -557,7 +630,7 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
         None => TargetEvaluation {
             id: "growth_10_to_50".to_string(),
             label_fa: "رشد حافظه بین چرخه ۱۰ تا ۵۰".to_string(),
-            target_description_fa: "کمتر از ۵ مگابایت".to_string(),
+            target_description_fa: "کمتر از ۵ مگابایت (Private WS)".to_string(),
             measured_value: None,
             unit: "MB".to_string(),
             status: TargetStatus::Untested,
@@ -565,7 +638,7 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
         },
     });
 
-    // 6. No continuous resource leaks (handle delta + zero benchmark errors across 50 cycles)
+    // 6. No continuous resource leaks (total handle delta + cycle 10->50 steady-state delta + 0 errors)
     out.push(if !inputs.benchmark_completed_50 {
         TargetEvaluation {
             id: "resource_leaks".to_string(),
@@ -579,6 +652,14 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
     } else if let Some(delta) = inputs.handle_delta_initial_to_end {
         let errs = inputs.benchmark_errors.unwrap_or(0);
         let ok = delta < 50 && errs == 0;
+        let note = match (errs > 0, inputs.handle_delta_10_to_50) {
+            (true, Some(d1050)) => Some(format!(
+                "تعداد خطا: {errs} · تغییر بین چرخه ۱۰ تا ۵۰: {d1050:+} Handle"
+            )),
+            (true, None) => Some(format!("تعداد خطا در آزمایش: {errs}")),
+            (false, Some(d1050)) => Some(format!("تغییر بین چرخه ۱۰ تا ۵۰: {d1050:+} Handle")),
+            (false, None) => None,
+        };
         TargetEvaluation {
             id: "resource_leaks".to_string(),
             label_fa: "عدم نشت پیوسته منابع (Handle)".to_string(),
@@ -590,11 +671,7 @@ pub fn evaluate_targets(inputs: &TargetInputs) -> Vec<TargetEvaluation> {
             } else {
                 TargetStatus::Fail
             },
-            note_fa: if errs > 0 {
-                Some(format!("تعداد خطا در آزمایش: {errs}"))
-            } else {
-                None
-            },
+            note_fa: note,
         }
     } else {
         TargetEvaluation {
@@ -687,6 +764,10 @@ pub fn report_to_csv(report: &BenchmarkReport) -> String {
         fmt_opt_u64(report.milestones.initial_host_private_ws_bytes)
     ));
     out.push_str(&format!(
+        "# initial_host_private_bytes={}\n",
+        fmt_opt_u64(report.milestones.initial_host_private_bytes)
+    ));
+    out.push_str(&format!(
         "# after_first_close_private_ws_bytes={}\n",
         fmt_opt_u64(report.milestones.after_first_close_private_ws_bytes)
     ));
@@ -703,23 +784,47 @@ pub fn report_to_csv(report: &BenchmarkReport) -> String {
         fmt_opt_u64(report.milestones.after_cycle_50_private_ws_bytes)
     ));
     out.push_str(&format!(
-        "# growth_10_to_50_bytes={}\n",
+        "# growth_10_to_50_private_ws_bytes={}\n",
         fmt_opt_i64(report.milestones.growth_10_to_50_bytes)
+    ));
+    out.push_str(&format!(
+        "# growth_10_to_50_private_bytes={}\n",
+        fmt_opt_i64(report.milestones.growth_10_to_50_private_bytes)
     ));
     out.push_str(&format!(
         "# handle_delta_initial_to_end={}\n",
         fmt_opt_i64(report.milestones.handle_delta_initial_to_end)
     ));
     out.push_str(&format!(
+        "# handle_delta_10_to_50={}\n",
+        fmt_opt_i64(report.milestones.handle_delta_10_to_50)
+    ));
+    out.push_str(&format!(
+        "# gdi_delta_initial_to_end={}\n",
+        fmt_opt_i64(report.milestones.gdi_delta_initial_to_end)
+    ));
+    out.push_str(&format!(
+        "# user_delta_initial_to_end={}\n",
+        fmt_opt_i64(report.milestones.user_delta_initial_to_end)
+    ));
+    out.push_str(&format!(
+        "# post_settle_handle_count={}\n",
+        fmt_opt_u32(report.milestones.post_settle_handle_count)
+    ));
+    out.push_str(&format!(
+        "# post_settle_idle_cpu_percent={}\n",
+        fmt_opt_f64(report.milestones.post_settle_idle_cpu_percent)
+    ));
+    out.push_str(&format!(
         "# max_webview2_shutdown_ms={}\n",
         fmt_opt_u64(report.milestones.max_webview2_shutdown_ms)
     ));
     out.push_str(
-        "cycle,dashboard_creation_ms,open_host_private_ws_bytes,open_webview2_process_count,open_webview2_private_ws_bytes,closed_host_private_ws_bytes,closed_host_private_bytes,closed_handle_count,closed_webview2_process_count,webview2_shutdown_ms,error\n",
+        "cycle,dashboard_creation_ms,open_host_private_ws_bytes,open_webview2_process_count,open_webview2_private_ws_bytes,closed_host_private_ws_bytes,closed_host_private_bytes,closed_handle_count,closed_gdi_object_count,closed_user_object_count,closed_webview2_process_count,webview2_shutdown_ms,error\n",
     );
     for s in &report.samples {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             s.cycle,
             fmt_opt_f64(s.dashboard_creation_ms),
             fmt_opt_u64(s.open_host_private_ws_bytes),
@@ -728,6 +833,8 @@ pub fn report_to_csv(report: &BenchmarkReport) -> String {
             fmt_opt_u64(s.closed_host_private_ws_bytes),
             fmt_opt_u64(s.closed_host_private_bytes),
             fmt_opt_u32(s.closed_handle_count),
+            fmt_opt_u32(s.closed_gdi_object_count),
+            fmt_opt_u32(s.closed_user_object_count),
             fmt_opt_u32(s.closed_webview2_process_count),
             fmt_opt_u64(s.webview2_shutdown_ms),
             csv_escape(s.error.as_deref().unwrap_or("")),
@@ -751,13 +858,21 @@ pub fn format_diagnostics_summary(
         diag.pid, diag.uptime_ms, diag.launched_in_background
     ));
     out.push_str(&format!(
-        "Host Private WS: {} | Host Private Bytes: {} | CPU: {} | Handles: {} | Threads: {}\n",
+        "Host Private WS: {} | Host Private Bytes: {} | Live CPU: {} | Idle Tray CPU: {}\n",
         fmt_bytes_mb(diag.host_memory.private_working_set_bytes),
         fmt_bytes_mb(diag.host_memory.private_bytes),
         diag.cpu_usage_percent
             .map(|c| format!("{c:.2}%"))
             .unwrap_or_else(|| "N/A".to_string()),
+        diag.idle_tray_cpu_percent
+            .map(|c| format!("{c:.2}%"))
+            .unwrap_or_else(|| "N/A".to_string()),
+    ));
+    out.push_str(&format!(
+        "Handles: {} | GDI Objects: {} | USER Objects: {} | Threads: {}\n",
         fmt_opt_u32(diag.handle_count),
+        fmt_opt_u32(diag.gdi_object_count),
+        fmt_opt_u32(diag.user_object_count),
         fmt_opt_u32(diag.thread_count),
     ));
     out.push_str(&format!(
@@ -779,8 +894,12 @@ pub fn format_diagnostics_summary(
         fmt_opt_u32(diag.last_overlay_monitor_count),
     ));
     out.push_str(&format!(
-        "Benchmark: {:?} ({}/{}) | Errors: {}\n",
-        report.state, report.completed_cycles, report.planned_cycles, report.milestones.error_count
+        "Benchmark: {:?} ({}/{}) | Handle Delta 10->50: {} | Errors: {}\n",
+        report.state,
+        report.completed_cycles,
+        report.planned_cycles,
+        fmt_opt_i64(report.milestones.handle_delta_10_to_50),
+        report.milestones.error_count
     ));
     if !logs.is_empty() {
         out.push_str("\nRecent Diagnostic Events:\n");
@@ -878,31 +997,40 @@ mod tests {
                 open_webview2_process_count: Some(6),
                 open_webview2_private_ws_bytes: Some(180 * mb),
                 closed_host_private_ws_bytes: Some((15 * mb) + (c as u64 * 40_000)),
-                closed_host_private_bytes: Some(18 * mb),
+                closed_host_private_bytes: Some((18 * mb) + (c as u64 * 20_000)),
                 closed_handle_count: Some(300 + (c / 10)),
+                closed_gdi_object_count: Some(20),
+                closed_user_object_count: Some(15),
                 closed_webview2_process_count: Some(0),
                 webview2_shutdown_ms: Some(1_200),
                 error: None,
             });
         }
-        let initial = MemoryMeasurement {
-            private_working_set_bytes: Some(12 * mb),
-            private_bytes: Some(14 * mb),
-            working_set_bytes: Some(20 * mb),
+        let baseline = InitialBaseline {
+            memory: MemoryMeasurement {
+                private_working_set_bytes: Some(12 * mb),
+                private_bytes: Some(14 * mb),
+                working_set_bytes: Some(20 * mb),
+            },
+            handle_count: Some(295),
+            gdi_object_count: Some(20),
+            user_object_count: Some(15),
         };
-        let m = compute_milestones(initial, Some(295), &samples);
+        let m = compute_milestones(&baseline, &samples, Some(305), Some(0.02));
         assert_eq!(m.initial_host_private_ws_bytes, Some(12 * mb));
-        assert!(m.after_first_close_private_ws_bytes.is_some());
-        assert!(m.after_cycle_10_private_ws_bytes.is_some());
-        assert!(m.after_cycle_25_private_ws_bytes.is_some());
-        assert!(m.after_cycle_50_private_ws_bytes.is_some());
         assert_eq!(m.growth_10_to_50_bytes, Some(40 * 40_000));
+        assert_eq!(m.growth_10_to_50_private_bytes, Some(40 * 20_000));
         assert_eq!(m.handle_delta_initial_to_end, Some(10));
+        assert_eq!(m.handle_delta_10_to_50, Some(4));
+        assert_eq!(m.gdi_delta_initial_to_end, Some(0));
+        assert_eq!(m.user_delta_initial_to_end, Some(0));
+        assert_eq!(m.post_settle_handle_count, Some(305));
+        assert_eq!(m.post_settle_idle_cpu_percent, Some(0.02));
         assert_eq!(m.max_webview2_shutdown_ms, Some(1_200));
         assert_eq!(m.error_count, 0);
 
         let report = BenchmarkReport {
-            schema_version: 1,
+            schema_version: 2,
             app_version: APP_VERSION.to_string(),
             is_preview_mock: false,
             state: BenchmarkState::Completed,
@@ -916,9 +1044,10 @@ mod tests {
                 initial_tray_private_ws_bytes: Some(12 * mb),
                 after_close_private_ws_bytes: Some(17 * mb),
                 webview2_shutdown_ms: Some(1_200),
-                idle_cpu_percent: Some(0.03),
+                idle_tray_cpu_percent: Some(0.02),
                 growth_10_to_50_bytes: Some(40 * 40_000),
                 handle_delta_initial_to_end: Some(10),
+                handle_delta_10_to_50: Some(4),
                 benchmark_completed_50: true,
                 overlay_first_paint_ms: Some(18.4),
                 installer_size_mb: None,
@@ -929,7 +1058,7 @@ mod tests {
         };
 
         let csv = report_to_csv(&report);
-        assert!(csv.contains("cycle,dashboard_creation_ms"));
+        assert!(csv.contains("closed_gdi_object_count,closed_user_object_count"));
         assert!(csv.contains("50,320.50"));
         assert!(report_to_json(&report).is_ok());
 

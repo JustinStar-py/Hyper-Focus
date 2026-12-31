@@ -4,7 +4,7 @@ pub mod overlay;
 pub mod process_metrics;
 pub mod single_instance;
 
-pub use file_dialog::pick_save_report_path;
+pub use file_dialog::{pick_save_report_path, pick_save_report_path_in_process};
 pub use foreground::ForegroundMonitor;
 pub use overlay::run_focus_overlay_experiment;
 pub use process_metrics::{

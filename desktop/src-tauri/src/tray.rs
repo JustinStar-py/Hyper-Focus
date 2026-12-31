@@ -1,6 +1,7 @@
 use crate::lifecycle::open_or_focus_dashboard;
 use crate::state::AppState;
 use hyperfocus_win32::run_focus_overlay_experiment;
+use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, Emitter, Manager};
@@ -8,6 +9,7 @@ use tauri::{App, Emitter, Manager};
 pub const MENU_OPEN: &str = "open_dashboard";
 pub const MENU_STATUS: &str = "show_status";
 pub const MENU_OVERLAY: &str = "test_overlay";
+pub const MENU_CANCEL_BENCHMARK: &str = "cancel_benchmark";
 pub const MENU_EXIT: &str = "exit_app";
 
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
@@ -15,12 +17,28 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let status_item = MenuItem::with_id(app, MENU_STATUS, "نمایش وضعیت", true, None::<&str>)?;
     let overlay_item =
         MenuItem::with_id(app, MENU_OVERLAY, "آزمایش صفحه تمرکز", true, None::<&str>)?;
+    let cancel_bench_item = MenuItem::with_id(
+        app,
+        MENU_CANCEL_BENCHMARK,
+        "لغو آزمایش چرخه‌ای",
+        true,
+        None::<&str>,
+    )?;
     let exit_item = MenuItem::with_id(app, MENU_EXIT, "خروج کامل", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&open_item, &status_item, &overlay_item, &exit_item])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &status_item,
+            &overlay_item,
+            &cancel_bench_item,
+            &exit_item,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("hyperfocus-tray")
-        .tooltip("هایپرفوکوس — نسخه آزمایشی ۰.۰.۱")
+        .tooltip("هایپرفوکوس — نسخه آزمایشی ۰.۰.۲")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -83,6 +101,17 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                         }
                     })
                     .ok();
+            }
+            MENU_CANCEL_BENCHMARK => {
+                let st = app.state::<AppState>();
+                if st.benchmark_running.load(Ordering::SeqCst) {
+                    st.benchmark_cancel.store(true, Ordering::SeqCst);
+                    st.log(
+                        "WARN",
+                        "benchmark",
+                        "درخواست لغو آزمایش چرخه‌ای از منوی سینی سیستم ثبت شد.",
+                    );
+                }
             }
             MENU_EXIT => {
                 let st = app.state::<AppState>();

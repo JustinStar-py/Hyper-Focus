@@ -22,7 +22,7 @@ test('renders Persian RTL dashboard and captures review screenshots', async ({ p
   });
 
   await page.getByRole('button', { name: 'عملکرد و منابع' }).click();
-  await expect(page.getByText('ارزیابی اهداف مهندسی نسخه ۰.۰.۱')).toBeVisible();
+  await expect(page.getByText('ارزیابی اهداف مهندسی نسخه ۰.۰.۲')).toBeVisible();
   await page.screenshot({
     path: path.join(screenshotsDir, '02-performance-targets-rtl.png'),
     fullPage: true,

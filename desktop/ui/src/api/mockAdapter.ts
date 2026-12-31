@@ -14,6 +14,10 @@ import type {
 // Sentinel verified by CI to prove this module is never included in production bundles.
 export const MOCK_ADAPTER_SENTINEL = '__HYPERFOCUS_PREVIEW_MOCK_ONLY__';
 
+if (typeof globalThis !== 'undefined') {
+  (globalThis as Record<string, unknown>).__hfPreviewSentinel = MOCK_ADAPTER_SENTINEL;
+}
+
 const MB = 1024 * 1024;
 const bootTime = Date.now();
 
@@ -24,10 +28,10 @@ let benchTimer: ReturnType<typeof setInterval> | null = null;
 let benchCancelled = false;
 
 const demoApps: Array<{ name: string; kind: ForegroundAppInfo['appKind']; note: string | null }> = [
-  { name: 'Code.exe (داده نمایشی)', kind: 'win32', note: 'demo_preview' },
-  { name: 'chrome.exe (داده نمایشی)', kind: 'win32', note: 'demo_preview' },
-  { name: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App (داده نمایشی)', kind: 'packaged_msix', note: 'demo_preview' },
-  { name: 'غیرقابل دسترسی — سطح دسترسی بالاتر (داده نمایشی)', kind: 'inaccessible', note: 'demo_uipi' },
+  { name: 'Code.exe', kind: 'win32', note: 'demo_preview' },
+  { name: 'chrome.exe', kind: 'win32', note: 'demo_preview' },
+  { name: 'SnippingTool.exe', kind: 'packaged_msix', note: 'demo_preview' },
+  { name: 'غیرقابل دسترسی (سطح دسترسی بالاتر)', kind: 'inaccessible', note: 'demo_uipi' },
 ];
 
 let currentForeground: ForegroundAppInfo | null = null;
@@ -43,7 +47,7 @@ const logs: DiagnosticEntry[] = [
     uptimeMs: 0,
     level: 'INFO',
     category: 'preview',
-    message: `حالت پیش‌نمایش مرورگر فعال است (${MOCK_ADAPTER_SENTINEL}). مقادیر نمایش‌داده‌شده صرفاً نمونه هستند.`,
+    message: 'حالت پیش‌نمایش مرورگر فعال است. مقادیر نمایش‌داده‌شده صرفاً نمونه هستند.',
   },
   {
     uptimeMs: 180,
@@ -54,8 +58,8 @@ const logs: DiagnosticEntry[] = [
 ];
 
 let benchmarkReport: BenchmarkReport = {
-  schemaVersion: 1,
-  appVersion: '0.0.1',
+  schemaVersion: 2,
+  appVersion: '0.0.2',
   isPreviewMock: true,
   state: 'idle',
   plannedCycles: 50,
@@ -66,12 +70,24 @@ let benchmarkReport: BenchmarkReport = {
     initialHostPrivateWsBytes: null,
     initialHostPrivateBytes: null,
     initialHandleCount: null,
+    initialGdiObjectCount: null,
+    initialUserObjectCount: null,
     afterFirstClosePrivateWsBytes: null,
+    afterFirstClosePrivateBytes: null,
     afterCycle10PrivateWsBytes: null,
+    afterCycle10PrivateBytes: null,
     afterCycle25PrivateWsBytes: null,
+    afterCycle25PrivateBytes: null,
     afterCycle50PrivateWsBytes: null,
+    afterCycle50PrivateBytes: null,
     growth10To50Bytes: null,
+    growth10To50PrivateBytes: null,
     handleDeltaInitialToEnd: null,
+    handleDelta10To50: null,
+    gdiDeltaInitialToEnd: null,
+    userDeltaInitialToEnd: null,
+    postSettleHandleCount: null,
+    postSettleIdleCpuPercent: null,
     maxWebview2ShutdownMs: null,
     errorCount: 0,
   },
@@ -94,7 +110,7 @@ function buildDemoTargets(): TargetEvaluation[] {
     {
       id: 'tray_initial_ram',
       labelFa: 'حافظه اولیه در حالت Tray',
-      targetDescriptionFa: 'کمتر از ۱۸ مگابایت (شروع با --background)',
+      targetDescriptionFa: 'کمتر از ۱۸ مگابایت (شروع با حالت پس‌زمینه)',
       measuredValue: null,
       unit: 'MB',
       status: 'untested',
@@ -103,7 +119,7 @@ function buildDemoTargets(): TargetEvaluation[] {
     {
       id: 'after_close_ram',
       labelFa: 'حافظه پس از بستن داشبورد',
-      targetDescriptionFa: 'کمتر از ۲۵ مگابایت',
+      targetDescriptionFa: 'کمتر از ۲۵ مگابایت (Private WS)',
       measuredValue: null,
       unit: 'MB',
       status: 'untested',
@@ -120,17 +136,17 @@ function buildDemoTargets(): TargetEvaluation[] {
     },
     {
       id: 'idle_cpu',
-      labelFa: 'مصرف پردازنده در حالت بیکار',
+      labelFa: 'مصرف پردازنده در حالت بیکار (Tray)',
       targetDescriptionFa: 'کمتر از ۰.۱ درصد',
       measuredValue: null,
       unit: '%',
       status: 'untested',
-      noteFa: 'تنها در اجرای بومی ویندوز قابل اندازه‌گیری است.',
+      noteFa: 'تنها در اجرای بومی ویندوز در حالت بسته بودن داشبورد قابل سنجش است.',
     },
     {
       id: 'growth_10_to_50',
       labelFa: 'رشد حافظه بین چرخه ۱۰ تا ۵۰',
-      targetDescriptionFa: 'کمتر از ۵ مگابایت',
+      targetDescriptionFa: 'کمتر از ۵ مگابایت (Private WS)',
       measuredValue: null,
       unit: 'MB',
       status: 'untested',
@@ -168,21 +184,24 @@ function buildDemoTargets(): TargetEvaluation[] {
 
 function buildDiagnostics(): ProcessDiagnostics {
   return {
-    appVersion: '0.0.1',
+    appVersion: '0.0.2',
     platform: 'browser-preview',
     isPreviewMock: true,
     launchedInBackground: false,
     uptimeMs: uptimeNow(),
     pid: 0,
     hostMemory: {
-      privateWorkingSetBytes: Math.round(14.6 * MB),
-      privateBytes: Math.round(17.2 * MB),
-      workingSetBytes: Math.round(22.4 * MB),
+      privateWorkingSetBytes: Math.round(4.6 * MB),
+      privateBytes: Math.round(6.8 * MB),
+      workingSetBytes: Math.round(13.4 * MB),
     },
     initialTrayMemory: null,
     lastClosedHostMemory: null,
-    cpuUsagePercent: 0.04,
+    cpuUsagePercent: 0.42,
+    idleTrayCpuPercent: null,
     handleCount: 284,
+    gdiObjectCount: 42,
+    userObjectCount: 28,
     threadCount: 11,
     dashboardOpen: true,
     dashboardOpenCount: 1,
@@ -191,11 +210,11 @@ function buildDiagnostics(): ProcessDiagnostics {
     lastOverlayCreationMs: lastOverlay?.creationMs ?? null,
     lastOverlayFirstPaintMs: lastOverlay?.firstPaintMs ?? null,
     lastOverlayMonitorCount: lastOverlay?.monitorCount ?? null,
-    webview2ProcessCount: 5,
+    webview2ProcessCount: 6,
     webview2Memory: {
-      privateWorkingSetBytes: Math.round(162.8 * MB),
-      privateBytes: Math.round(189.1 * MB),
-      workingSetBytes: Math.round(198.5 * MB),
+      privateWorkingSetBytes: Math.round(92.4 * MB),
+      privateBytes: Math.round(118.2 * MB),
+      workingSetBytes: Math.round(131.5 * MB),
     },
     webview2LastShutdownMs: null,
     foregroundMonitoringEnabled: fgEnabled,
@@ -280,8 +299,8 @@ export const backend: BackendAdapter = {
     const startedAt = uptimeNow();
 
     benchmarkReport = {
-      schemaVersion: 1,
-      appVersion: '0.0.1',
+      schemaVersion: 2,
+      appVersion: '0.0.2',
       isPreviewMock: true,
       state: 'running',
       plannedCycles: bounded,
@@ -289,15 +308,27 @@ export const backend: BackendAdapter = {
       startedAtUptimeMs: startedAt,
       finishedAtUptimeMs: null,
       milestones: {
-        initialHostPrivateWsBytes: Math.round(13.2 * MB),
-        initialHostPrivateBytes: Math.round(16.0 * MB),
+        initialHostPrivateWsBytes: Math.round(3.6 * MB),
+        initialHostPrivateBytes: Math.round(5.8 * MB),
         initialHandleCount: 280,
+        initialGdiObjectCount: 40,
+        initialUserObjectCount: 26,
         afterFirstClosePrivateWsBytes: null,
+        afterFirstClosePrivateBytes: null,
         afterCycle10PrivateWsBytes: null,
+        afterCycle10PrivateBytes: null,
         afterCycle25PrivateWsBytes: null,
+        afterCycle25PrivateBytes: null,
         afterCycle50PrivateWsBytes: null,
+        afterCycle50PrivateBytes: null,
         growth10To50Bytes: null,
+        growth10To50PrivateBytes: null,
         handleDeltaInitialToEnd: null,
+        handleDelta10To50: null,
+        gdiDeltaInitialToEnd: null,
+        userDeltaInitialToEnd: null,
+        postSettleHandleCount: null,
+        postSettleIdleCpuPercent: null,
         maxWebview2ShutdownMs: null,
         errorCount: 0,
       },
@@ -323,24 +354,29 @@ export const backend: BackendAdapter = {
       }
 
       step += 1;
-      const closedWs = Math.round((15.2 + (step % 5) * 0.12) * MB);
+      const closedWs = Math.round((4.1 + (step % 5) * 0.08) * MB);
+      const closedPriv = Math.round((6.3 + (step % 5) * 0.1) * MB);
       samples.push({
         cycle: step,
-        dashboardCreationMs: Number((285 + (step % 7) * 9.4).toFixed(1)),
-        openHostPrivateWsBytes: Math.round(21.4 * MB),
-        openWebview2ProcessCount: 5,
-        openWebview2PrivateWsBytes: Math.round(164 * MB),
+        dashboardCreationMs: Number((385 + (step % 7) * 9.4).toFixed(1)),
+        openHostPrivateWsBytes: Math.round(4.6 * MB),
+        openWebview2ProcessCount: 6,
+        openWebview2PrivateWsBytes: Math.round(92 * MB),
         closedHostPrivateWsBytes: closedWs,
-        closedHostPrivateBytes: Math.round(18.1 * MB),
+        closedHostPrivateBytes: closedPriv,
         closedHandleCount: 282 + (step % 3),
+        closedGdiObjectCount: 40,
+        closedUserObjectCount: 26,
         closedWebview2ProcessCount: 0,
-        webview2ShutdownMs: 920 + (step % 6) * 85,
+        webview2ShutdownMs: 325 + (step % 6) * 8,
         error: null,
       });
 
-      const getAt = (c: number) => samples.find((s) => s.cycle === c)?.closedHostPrivateWsBytes ?? null;
-      const c10 = getAt(10);
-      const c50 = getAt(50);
+      const getAt = (c: number) => samples.find((s) => s.cycle === c);
+      const s1 = getAt(1);
+      const s10 = getAt(10);
+      const s25 = getAt(25);
+      const s50 = getAt(50);
 
       benchmarkReport = {
         ...benchmarkReport,
@@ -350,12 +386,31 @@ export const backend: BackendAdapter = {
         samples: [...samples],
         milestones: {
           ...benchmarkReport.milestones,
-          afterFirstClosePrivateWsBytes: getAt(1),
-          afterCycle10PrivateWsBytes: c10,
-          afterCycle25PrivateWsBytes: getAt(25),
-          afterCycle50PrivateWsBytes: c50,
-          growth10To50Bytes: c10 !== null && c50 !== null ? c50 - c10 : null,
+          afterFirstClosePrivateWsBytes: s1?.closedHostPrivateWsBytes ?? null,
+          afterFirstClosePrivateBytes: s1?.closedHostPrivateBytes ?? null,
+          afterCycle10PrivateWsBytes: s10?.closedHostPrivateWsBytes ?? null,
+          afterCycle10PrivateBytes: s10?.closedHostPrivateBytes ?? null,
+          afterCycle25PrivateWsBytes: s25?.closedHostPrivateWsBytes ?? null,
+          afterCycle25PrivateBytes: s25?.closedHostPrivateBytes ?? null,
+          afterCycle50PrivateWsBytes: s50?.closedHostPrivateWsBytes ?? null,
+          afterCycle50PrivateBytes: s50?.closedHostPrivateBytes ?? null,
+          growth10To50Bytes:
+            s10?.closedHostPrivateWsBytes != null && s50?.closedHostPrivateWsBytes != null
+              ? s50.closedHostPrivateWsBytes - s10.closedHostPrivateWsBytes
+              : null,
+          growth10To50PrivateBytes:
+            s10?.closedHostPrivateBytes != null && s50?.closedHostPrivateBytes != null
+              ? s50.closedHostPrivateBytes - s10.closedHostPrivateBytes
+              : null,
           handleDeltaInitialToEnd: (samples[samples.length - 1]?.closedHandleCount ?? 280) - 280,
+          handleDelta10To50:
+            s10?.closedHandleCount != null && s50?.closedHandleCount != null
+              ? s50.closedHandleCount - s10.closedHandleCount
+              : null,
+          gdiDeltaInitialToEnd: 0,
+          userDeltaInitialToEnd: 0,
+          postSettleHandleCount: step >= bounded ? 282 : null,
+          postSettleIdleCpuPercent: step >= bounded ? 0.0 : null,
           maxWebview2ShutdownMs: Math.max(...samples.map((s) => s.webview2ShutdownMs ?? 0)),
           errorCount: 0,
         },
@@ -399,10 +454,10 @@ export const backend: BackendAdapter = {
       ? JSON.stringify(benchmarkReport, null, 2)
       : [
           '# Hyper Focus Desktop UI Preview (DEMONSTRATION DATA ONLY)',
-          'cycle,dashboard_creation_ms,closed_host_private_ws_bytes,closed_handle_count,webview2_shutdown_ms',
+          'cycle,dashboard_creation_ms,closed_host_private_ws_bytes,closed_host_private_bytes,closed_handle_count,closed_gdi_object_count,closed_user_object_count,webview2_shutdown_ms',
           ...benchmarkReport.samples.map(
             (s) =>
-              `${s.cycle},${s.dashboardCreationMs ?? ''},${s.closedHostPrivateWsBytes ?? ''},${s.closedHandleCount ?? ''},${s.webview2ShutdownMs ?? ''}`,
+              `${s.cycle},${s.dashboardCreationMs ?? ''},${s.closedHostPrivateWsBytes ?? ''},${s.closedHostPrivateBytes ?? ''},${s.closedHandleCount ?? ''},${s.closedGdiObjectCount ?? ''},${s.closedUserObjectCount ?? ''},${s.webview2ShutdownMs ?? ''}`,
           ),
         ].join('\n');
     const fileName = isJson ? 'hyperfocus-preview-demo.json' : 'hyperfocus-preview-demo.csv';
@@ -422,7 +477,7 @@ export const backend: BackendAdapter = {
 
   async buildClipboardSummary(): Promise<string> {
     return [
-      'Hyper Focus Desktop PoC v0.0.1 (BROWSER PREVIEW - DEMONSTRATION DATA ONLY)',
+      'Hyper Focus Desktop PoC v0.0.2 (BROWSER PREVIEW - DEMONSTRATION DATA ONLY)',
       `Uptime: ${uptimeNow()} ms`,
       'Note: Real measurements require running the Windows executable.',
     ].join('\n');

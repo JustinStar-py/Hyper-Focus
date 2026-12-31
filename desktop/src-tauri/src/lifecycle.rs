@@ -1,5 +1,4 @@
 use crate::state::AppState;
-use hyperfocus_win32::sample_host_and_owned_webview2;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::window::Color;
@@ -44,7 +43,7 @@ pub fn open_or_focus_dashboard(
     let start = Instant::now();
     let window =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-            .title("هایپرفوکوس — نسخه آزمایشی ۰.۰.۱")
+            .title("هایپرفوکوس — نسخه آزمایشی ۰.۰.۲")
             .inner_size(1140.0, 780.0)
             .min_inner_size(860.0, 620.0)
             .center()
@@ -71,6 +70,13 @@ pub fn open_or_focus_dashboard(
             let st = app_for_event.state::<AppState>();
             st.dashboard_open.store(false, Ordering::SeqCst);
             st.dashboard_close_count.fetch_add(1, Ordering::SeqCst);
+
+            // Avoid spawning redundant teardown observer threads while the 50-cycle benchmark
+            // runner is already observing teardown deterministically.
+            if st.benchmark_running.load(Ordering::SeqCst) {
+                return;
+            }
+
             st.log(
                 "INFO",
                 "webview",
@@ -78,21 +84,24 @@ pub fn open_or_focus_dashboard(
             );
 
             // Observe WebView2 process exit for up to 15 seconds (bounded, non-continuous)
-            // so we capture real teardown duration and post-close host memory.
+            // and capture a clean post-close Tray-only idle CPU sample if dashboard stays closed.
             let observer_app = app_for_event.clone();
             std::thread::Builder::new()
                 .name("hf-wv2-teardown".to_string())
                 .spawn(move || {
                     let close_started = Instant::now();
                     let max_wait = Duration::from_secs(15);
+                    let mut exited = false;
+
                     while close_started.elapsed() < max_wait {
                         let st_inner = observer_app.state::<AppState>();
                         if st_inner.dashboard_open.load(Ordering::SeqCst)
                             || st_inner.explicit_exit.load(Ordering::SeqCst)
+                            || st_inner.benchmark_running.load(Ordering::SeqCst)
                         {
                             return;
                         }
-                        let (host, wv2) = sample_host_and_owned_webview2(&[]);
+                        let (host, wv2) = st_inner.sample_metrics_tracking_wv2();
                         if wv2.process_count == Some(0) {
                             let elapsed = close_started.elapsed().as_millis() as u64;
                             if let Ok(mut slot) = st_inner.webview2_last_shutdown_ms.lock() {
@@ -106,24 +115,43 @@ pub fn open_or_focus_dashboard(
                                 "webview",
                                 format!("پردازش‌های WebView2 طی {elapsed} ms خارج شدند."),
                             );
-                            return;
+                            exited = true;
+                            break;
                         }
                         std::thread::sleep(Duration::from_millis(200));
                     }
 
                     let st_inner = observer_app.state::<AppState>();
-                    if !st_inner.dashboard_open.load(Ordering::SeqCst) {
-                        let (host, wv2) = sample_host_and_owned_webview2(&[]);
+                    if !exited {
+                        if !st_inner.dashboard_open.load(Ordering::SeqCst) {
+                            let (host, wv2) = st_inner.sample_metrics_tracking_wv2();
+                            if let Ok(mut mem) = st_inner.last_closed_host_memory.lock() {
+                                *mem = Some(host.memory);
+                            }
+                            st_inner.log(
+                                "WARN",
+                                "webview",
+                                format!(
+                                    "پس از ۱۵ ثانیه هنوز {:?} پردازش WebView2 باقی مانده است.",
+                                    wv2.process_count
+                                ),
+                            );
+                        }
+                        return;
+                    }
+
+                    // Brief quiet-window idle CPU sample strictly while dashboard stays closed.
+                    if let Some(idle_cpu) =
+                        st_inner.sample_tray_idle_cpu_window(Duration::from_secs(5), true)
+                    {
+                        let (settled_host, _) = st_inner.sample_metrics_tracking_wv2();
                         if let Ok(mut mem) = st_inner.last_closed_host_memory.lock() {
-                            *mem = Some(host.memory);
+                            *mem = Some(settled_host.memory);
                         }
                         st_inner.log(
-                            "WARN",
-                            "webview",
-                            format!(
-                                "پس از ۱۵ ثانیه هنوز {:?} پردازش WebView2 باقی مانده است.",
-                                wv2.process_count
-                            ),
+                            "INFO",
+                            "cpu",
+                            format!("مصرف CPU بیکار در حالت Tray ثبت شد: {idle_cpu:.2}%."),
                         );
                     }
                 })
