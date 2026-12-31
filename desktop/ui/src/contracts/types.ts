@@ -168,9 +168,43 @@ export interface EnforcementStatus {
   enforcementHookActive: boolean;
   systemEventsListening: boolean;
   enforcedApps: string[];
+  activeBlockedDomains: string[];
   blockedAttemptsCount: number;
   lastBlockedApp: string | null;
   trayExitLocked: boolean;
+  autoStartEnabled: boolean;
+  autoStartLocked: boolean;
+  browserBridgeEnabled: boolean;
+  browserBridgePort: number;
+  browserBridgeConnected: boolean;
+}
+
+export interface DailyFocusBucket {
+  date: string;
+  focusMinutes: number;
+  completedSessions: number;
+  blockedAttempts: number;
+}
+
+export interface FocusAnalyticsSummary {
+  todayDate: string;
+  todayFocusMinutes: number;
+  todayCompletedSessions: number;
+  todayBlockedAttempts: number;
+  totalFocusMinutes: number;
+  totalCompletedSessions: number;
+  totalBlockedAttempts: number;
+  currentStreakDays: number;
+  bestStreakDays: number;
+  last7Days: DailyFocusBucket[];
+}
+
+export interface PolicySyncResult {
+  completed: boolean;
+  fileName: string | null;
+  importedCount: number;
+  messageFa: string;
+  state: DesktopPolicyOverview;
 }
 
 export interface Plan {
@@ -184,6 +218,7 @@ export interface Plan {
   strict: boolean;
   guardMinutes: number;
   packages: string[];
+  blockedDomains: string[];
   muteMessages: boolean;
 }
 
@@ -256,6 +291,7 @@ export interface ProtectionSnapshot {
   muteMessagesActive: boolean;
   sensitiveProtectionActive: boolean;
   blockedPackages: string[];
+  blockedDomains: string[];
   nextPlanStartEpochMs: number | null;
   nextPlanName: string | null;
   immediateLockReasonFa: string | null;
@@ -265,6 +301,7 @@ export interface ProtectionSnapshot {
 export interface UiPreferences {
   themeMode: ThemeMode;
   reducedMotion: boolean;
+  browserBridgeEnabled: boolean;
 }
 
 export interface DesktopPolicyOverview {
@@ -281,6 +318,7 @@ export interface DesktopPolicyOverview {
   storageDirLabel: string;
   ui: UiPreferences;
   enforcement: EnforcementStatus;
+  analytics: FocusAnalyticsSummary;
 }
 
 export interface PolicyMutationResult {
@@ -309,6 +347,10 @@ export interface BackendAdapter extends BackendSubscriptions {
   cancelPendingChange(id: string): Promise<PolicyMutationResult>;
   startOneShotTimer(minutes: number): Promise<PolicyMutationResult>;
   setUiPreferences(themeMode: ThemeMode, reducedMotion: boolean): Promise<DesktopPolicyOverview>;
+  setAutostart(enabled: boolean): Promise<DesktopPolicyOverview>;
+  setBrowserBridge(enabled: boolean): Promise<DesktopPolicyOverview>;
+  exportPolicyBundle(): Promise<PolicySyncResult>;
+  importPolicyBundle(): Promise<PolicySyncResult>;
   // v0.0.2 Diagnostics, Overlay & Benchmark
   getDiagnostics(): Promise<ProcessDiagnostics>;
   runMemoryProbe(): Promise<ProcessDiagnostics>;

@@ -7,7 +7,8 @@ mod imp {
     use std::process::Command;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::UI::Controls::Dialogs::{
-        GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -102,6 +103,70 @@ mod imp {
             Ok(Some(PathBuf::from(chosen)))
         }
     }
+
+    /// Opens the native Windows Open File dialog directly inside the short-lived
+    /// `--internal-open-dialog` child helper for importing CRC32 policy bundles.
+    pub fn pick_open_json_path_in_process() -> Result<Option<PathBuf>, String> {
+        let mut file_buf = vec![0u16; 1024];
+        let filter_wide: Vec<u16> = "Hyper Focus Policy (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title_wide: Vec<u16> = "انتخاب فایل بسته طرح‌های هایپرفوکوس\0"
+            .encode_utf16()
+            .collect();
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: PCWSTR(filter_wide.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title_wide.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        // SAFETY: All pointers in `ofn` stay alive for the synchronous GetOpenFileNameW call.
+        let accepted = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
+        if !accepted {
+            return Ok(None);
+        }
+
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let selected = String::from_utf16_lossy(&file_buf[..len]);
+        if selected.trim().is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(selected)))
+        }
+    }
+
+    /// Runs the native Windows Open File dialog in an isolated short-lived child helper so
+    /// shell extensions never load into the long-lived tray host.
+    pub fn pick_open_json_path() -> Result<Option<PathBuf>, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("تشخیص مسیر فایل اجرایی برای دیالوگ بازکردن ناموفق بود: {e}"))?;
+
+        let output = Command::new(exe)
+            .args(["--internal-open-dialog"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("اجرای پروسه کمکی دیالوگ بازکردن ناموفق بود: {e}"))?;
+
+        if !output.status.success() {
+            return Err("پروسه کمکی دیالوگ بازکردن با خطا متوقف شد.".to_string());
+        }
+
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if chosen.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(chosen)))
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -122,6 +187,17 @@ mod imp {
     ) -> Result<Option<PathBuf>, String> {
         Err("دیالوگ ذخیره بومی فقط در ویندوز پشتیبانی می‌شود.".to_string())
     }
+
+    pub fn pick_open_json_path_in_process() -> Result<Option<PathBuf>, String> {
+        Err("دیالوگ بازکردن بومی فقط در ویندوز پشتیبانی می‌شود.".to_string())
+    }
+
+    pub fn pick_open_json_path() -> Result<Option<PathBuf>, String> {
+        Err("دیالوگ بازکردن بومی فقط در ویندوز پشتیبانی می‌شود.".to_string())
+    }
 }
 
-pub use imp::{pick_save_report_path, pick_save_report_path_in_process};
+pub use imp::{
+    pick_open_json_path, pick_open_json_path_in_process, pick_save_report_path,
+    pick_save_report_path_in_process,
+};

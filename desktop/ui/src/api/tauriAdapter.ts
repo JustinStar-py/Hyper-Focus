@@ -12,6 +12,7 @@ import type {
   OverlayExperimentResult,
   Plan,
   PolicyMutationResult,
+  PolicySyncResult,
   ProcessDiagnostics,
   ProtectionSettings,
   ThemeMode,
@@ -60,6 +61,22 @@ export const backend: BackendAdapter = {
     reducedMotion: boolean,
   ): Promise<DesktopPolicyOverview> {
     return invoke<DesktopPolicyOverview>('set_ui_preferences', { themeMode, reducedMotion });
+  },
+
+  async setAutostart(enabled: boolean): Promise<DesktopPolicyOverview> {
+    return invoke<DesktopPolicyOverview>('set_autostart', { enabled });
+  },
+
+  async setBrowserBridge(enabled: boolean): Promise<DesktopPolicyOverview> {
+    return invoke<DesktopPolicyOverview>('set_browser_bridge', { enabled });
+  },
+
+  async exportPolicyBundle(): Promise<PolicySyncResult> {
+    return invoke<PolicySyncResult>('export_policy_bundle');
+  },
+
+  async importPolicyBundle(): Promise<PolicySyncResult> {
+    return invoke<PolicySyncResult>('import_policy_bundle');
   },
 
   async getDiagnostics(): Promise<ProcessDiagnostics> {

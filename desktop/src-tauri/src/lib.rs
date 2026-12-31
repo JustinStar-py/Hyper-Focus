@@ -1,4 +1,5 @@
 mod benchmark;
+mod bridge;
 mod commands;
 mod enforcer;
 mod lifecycle;
@@ -10,42 +11,56 @@ use crate::lifecycle::open_or_focus_dashboard;
 use crate::state::AppState;
 use crate::tray::setup_tray;
 use hyperfocus_core::ExportFormat;
-use hyperfocus_win32::{pick_save_report_path_in_process, SingleInstanceLock};
+use hyperfocus_win32::{
+    pick_open_json_path_in_process, pick_save_report_path_in_process, SingleInstanceLock,
+};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{Manager, RunEvent};
 
-/// Handles the short-lived out-of-process `--internal-save-dialog <csv|json> <default_name>`
-/// invocation before acquiring the single-instance lock or initializing Tauri.
-fn maybe_run_internal_save_dialog(args: &[String]) -> bool {
-    if args.get(1).map(String::as_str) != Some("--internal-save-dialog") {
-        return false;
-    }
-    let format = match args.get(2).map(String::as_str) {
-        Some("csv") => ExportFormat::Csv,
-        Some("json") => ExportFormat::Json,
-        _ => std::process::exit(2),
-    };
-    let default_name = args
-        .get(3)
-        .map(String::as_str)
-        .unwrap_or("hyperfocus-poc-benchmark.json");
+/// Handles short-lived out-of-process file dialog helpers (`--internal-save-dialog` and
+/// `--internal-open-dialog`) before acquiring the single-instance lock or initializing Tauri.
+fn maybe_run_internal_dialog(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        Some("--internal-save-dialog") => {
+            let format = match args.get(2).map(String::as_str) {
+                Some("csv") => ExportFormat::Csv,
+                Some("json") => ExportFormat::Json,
+                _ => std::process::exit(2),
+            };
+            let default_name = args
+                .get(3)
+                .map(String::as_str)
+                .unwrap_or("hyperfocus-poc-benchmark.json");
 
-    match pick_save_report_path_in_process(format, default_name) {
-        Ok(Some(path)) => {
-            use std::io::Write;
-            println!("{}", path.to_string_lossy());
-            let _ = std::io::stdout().flush();
-            true
+            match pick_save_report_path_in_process(format, default_name) {
+                Ok(Some(path)) => {
+                    use std::io::Write;
+                    println!("{}", path.to_string_lossy());
+                    let _ = std::io::stdout().flush();
+                    true
+                }
+                Ok(None) => true,
+                Err(_) => std::process::exit(1),
+            }
         }
-        Ok(None) => true,
-        Err(_) => std::process::exit(1),
+        Some("--internal-open-dialog") => match pick_open_json_path_in_process() {
+            Ok(Some(path)) => {
+                use std::io::Write;
+                println!("{}", path.to_string_lossy());
+                let _ = std::io::stdout().flush();
+                true
+            }
+            Ok(None) => true,
+            Err(_) => std::process::exit(1),
+        },
+        _ => false,
     }
 }
 
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
-    if maybe_run_internal_save_dialog(&args) {
+    if maybe_run_internal_dialog(&args) {
         return;
     }
 
@@ -73,6 +88,10 @@ pub fn run() {
             commands::cancel_pending_change,
             commands::start_one_shot_timer,
             commands::set_ui_preferences,
+            commands::set_autostart,
+            commands::set_browser_bridge,
+            commands::export_policy_bundle,
+            commands::import_policy_bundle,
             commands::get_diagnostics,
             commands::run_memory_probe,
             commands::set_foreground_monitoring,
@@ -87,8 +106,21 @@ pub fn run() {
         .setup(move |app| {
             setup_tray(app)?;
 
-            // Start event-driven Win32 enforcement hook + WM_TIMECHANGE/WM_POWERBROADCAST listener.
             let st = app.state::<AppState>();
+
+            // Start read-only localhost browser extension bridge if enabled in preferences.
+            let bridge_enabled = st
+                .ui_prefs
+                .lock()
+                .map(|u| u.browser_bridge_enabled)
+                .unwrap_or(true);
+            if bridge_enabled {
+                if let Err(err) = st.bridge.start() {
+                    st.log("WARN", "bridge", err);
+                }
+            }
+
+            // Start event-driven Win32 enforcement hook + WM_TIMECHANGE/WM_POWERBROADCAST listener.
             st.enforcer.start_listeners(app.handle().clone());
 
             // Engage enforcement immediately on startup before opening any WebView window if a

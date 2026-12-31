@@ -460,6 +460,7 @@ fn weekly_interval_oracle_matches_brute_force_over_midnight_and_week_wrap() {
             strict: true,
             guard_minutes: LOCK_HOURS_GUARD_MINUTES,
             packages: BTreeSet::new(),
+            blocked_domains: BTreeSet::new(),
             mute_messages: true,
         },
         Plan {
@@ -473,6 +474,7 @@ fn weekly_interval_oracle_matches_brute_force_over_midnight_and_week_wrap() {
             strict: true,
             guard_minutes: 90,
             packages: BTreeSet::from(["discord.exe".to_string()]),
+            blocked_domains: BTreeSet::from(["youtube.com".to_string()]),
             mute_messages: false,
         },
     ];
@@ -504,6 +506,7 @@ fn policy_envelope_detects_crc32_tamper_and_coordinator_enforces_6h_delay() {
         strict: true,
         guard_minutes: 30,
         packages: BTreeSet::new(),
+        blocked_domains: BTreeSet::from(["youtube.com".to_string(), "instagram.com".to_string()]),
         mute_messages: true,
     };
 

@@ -1,15 +1,18 @@
+use crate::bridge::BrowserBridgeServer;
 use crate::enforcer::EnforcementEngine;
 use crate::scheduler::BoundaryScheduler;
 use hyperfocus_core::{
     evaluate_targets, format_diagnostics_summary, BenchmarkReport, BenchmarkState, ChangeOutcome,
-    DiagnosticEntry, DiagnosticRingBuffer, EnforcementStatus, ForegroundAppInfo, MemoryMeasurement,
-    OverlayExperimentResult, Plan, PolicyCoordinator, ProcessDiagnostics, ProtectionSettings,
-    ProtectionSnapshot, TargetInputs, APP_VERSION,
+    DiagnosticEntry, DiagnosticRingBuffer, EnforcementStatus, FocusAnalytics,
+    FocusAnalyticsSummary, ForegroundAppInfo, MemoryMeasurement, OverlayExperimentResult, Plan,
+    PolicyCoordinator, PolicyEnvelope, ProcessDiagnostics, ProtectionSettings, ProtectionSnapshot,
+    TargetInputs, APP_VERSION,
 };
 use hyperfocus_storage::{PersistedRuntime, PolicyStorage, UiPreferences};
 use hyperfocus_win32::{
-    current_clock_reading, platform_label, sample_host_and_owned_webview2, CpuUsageSampler,
-    ForegroundMonitor, HostMetricsSample, SingleInstanceLock, WebView2MetricsSample,
+    current_clock_reading, platform_label, sample_host_and_owned_webview2, set_autostart_enabled,
+    wall_time_ms, CpuUsageSampler, ForegroundMonitor, HostMetricsSample, SingleInstanceLock,
+    WebView2MetricsSample,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
@@ -33,6 +36,7 @@ pub struct DesktopPolicyOverview {
     pub storage_dir_label: String,
     pub ui: UiPreferences,
     pub enforcement: EnforcementStatus,
+    pub analytics: FocusAnalyticsSummary,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,8 +73,10 @@ pub struct AppState {
     pub storage: PolicyStorage,
     pub policy: Mutex<PolicyCoordinator>,
     pub ui_prefs: Mutex<UiPreferences>,
+    pub analytics: Mutex<FocusAnalytics>,
     pub scheduler: Arc<BoundaryScheduler>,
     pub enforcer: Arc<EnforcementEngine>,
+    pub bridge: Arc<BrowserBridgeServer>,
     pub _instance_lock: Option<SingleInstanceLock>,
 }
 
@@ -89,6 +95,7 @@ impl AppState {
         let storage = PolicyStorage::open_default();
         let repo_state = storage.load_policy();
         let persisted_rt = storage.load_runtime();
+        let analytics = storage.load_analytics();
         let ui_prefs = persisted_rt.ui.clone().normalized();
         let mut coordinator =
             PolicyCoordinator::new(repo_state.clone(), persisted_rt.to_clock_and_timer());
@@ -108,9 +115,9 @@ impl AppState {
             "INFO",
             "lifecycle",
             if launched_in_background {
-                "راه‌اندازی نسخه ۰.۲.۰ در حالت پس‌زمینه (--background) بدون ساخت WebView2 انجام شد."
+                "راه‌اندازی نسخه ۱.۰.۰ در حالت پس‌زمینه (--background) بدون ساخت WebView2 انجام شد."
             } else {
-                "راه‌اندازی نسخه ۰.۲.۰ در حالت عادی انجام شد."
+                "راه‌اندازی نسخه ۱.۰.۰ در حالت عادی انجام شد."
             },
         );
 
@@ -170,8 +177,10 @@ impl AppState {
             storage,
             policy: Mutex::new(coordinator),
             ui_prefs: Mutex::new(ui_prefs),
+            analytics: Mutex::new(analytics),
             scheduler: BoundaryScheduler::new(),
             enforcer: EnforcementEngine::new(),
+            bridge: BrowserBridgeServer::new(),
             _instance_lock: instance_lock,
         }
     }
@@ -208,6 +217,39 @@ impl AppState {
             .unwrap_or_else(|_| BenchmarkReport::idle())
     }
 
+    pub fn current_enforcement_status(&self) -> EnforcementStatus {
+        self.enforcer.status_with_bridge(
+            self.bridge.is_running(),
+            self.bridge.is_extension_connected(),
+        )
+    }
+
+    pub fn record_completed_focus_session(&self, duration_minutes: u32) {
+        let now = wall_time_ms();
+        let snapshot = if let Ok(mut guard) = self.analytics.lock() {
+            guard.record_completed_session(now, duration_minutes);
+            Some(guard.clone())
+        } else {
+            None
+        };
+        if let Some(a) = snapshot {
+            let _ = self.storage.save_analytics(&a);
+        }
+    }
+
+    pub fn record_blocked_attempt_analytics(&self) {
+        let now = wall_time_ms();
+        let snapshot = if let Ok(mut guard) = self.analytics.lock() {
+            guard.record_blocked_attempt(now);
+            Some(guard.clone())
+        } else {
+            None
+        };
+        if let Some(a) = snapshot {
+            let _ = self.storage.save_analytics(&a);
+        }
+    }
+
     fn build_policy_overview(
         &self,
         coord: &PolicyCoordinator,
@@ -224,6 +266,11 @@ impl AppState {
             .runtime
             .clock_state
             .effective_offset(current_clock_reading().elapsed_ms, -1);
+        let analytics = self
+            .analytics
+            .lock()
+            .map(|a| a.summarize(wall_time_ms()))
+            .unwrap_or_default();
 
         DesktopPolicyOverview {
             app_version: APP_VERSION.to_string(),
@@ -238,7 +285,8 @@ impl AppState {
             fail_open_problem: coord.fail_open_problem(),
             storage_dir_label: self.storage.sanitized_dir_label(),
             ui,
-            enforcement: self.enforcer.status(),
+            enforcement: self.current_enforcement_status(),
+            analytics,
         }
     }
 
@@ -486,9 +534,15 @@ impl AppState {
         theme_mode: String,
         reduced_motion: bool,
     ) -> Result<DesktopPolicyOverview, String> {
+        let bridge_enabled = self
+            .ui_prefs
+            .lock()
+            .map(|u| u.browser_bridge_enabled)
+            .unwrap_or(true);
         let normalized = UiPreferences {
             theme_mode,
             reduced_motion,
+            browser_bridge_enabled: bridge_enabled,
         }
         .normalized();
         if let Ok(mut guard) = self.ui_prefs.lock() {
@@ -498,6 +552,120 @@ impl AppState {
         self.persist_runtime_from(&coord);
         drop(coord);
         Ok(self.collect_policy_overview())
+    }
+
+    pub fn set_autostart(&self, enabled: bool) -> Result<DesktopPolicyOverview, String> {
+        if !enabled && self.enforcer.is_autostart_disable_locked() {
+            return Err(
+                "در زمان فعال بودن قفل سخت‌گیر، گارد یا تایمر، غیرفعال کردن اجرای خودکار مجاز نیست."
+                    .to_string(),
+            );
+        }
+        let applied = set_autostart_enabled(enabled)?;
+        self.log(
+            "INFO",
+            "autostart",
+            if applied {
+                "اجرای خودکار هنگام ورود به ویندوز (میانبر Startup بدون رجیستری) فعال شد."
+            } else {
+                "اجرای خودکار هنگام ورود به ویندوز غیرفعال شد."
+            },
+        );
+        self.persist_diagnostics();
+        Ok(self.collect_policy_overview())
+    }
+
+    pub fn set_browser_bridge(&self, enabled: bool) -> Result<DesktopPolicyOverview, String> {
+        if !enabled && self.enforcer.is_tray_exit_locked() {
+            return Err(
+                "در زمان جلسه سخت‌گیر یا تایمر فعال، خاموش کردن پل افزونه مرورگر مجاز نیست."
+                    .to_string(),
+            );
+        }
+        if enabled {
+            self.bridge.start()?;
+        } else {
+            self.bridge.stop();
+        }
+        if let Ok(mut guard) = self.ui_prefs.lock() {
+            guard.browser_bridge_enabled = enabled;
+        }
+        let coord = self.policy.lock().expect("policy lock poisoned");
+        self.persist_runtime_from(&coord);
+        drop(coord);
+        self.log(
+            "INFO",
+            "bridge",
+            if enabled {
+                "پل محلی افزونه مرورگر (127.0.0.1:47921) فعال شد."
+            } else {
+                "پل محلی افزونه مرورگر خاموش شد."
+            },
+        );
+        self.persist_diagnostics();
+        Ok(self.collect_policy_overview())
+    }
+
+    pub fn export_policy_bundle_bytes(&self) -> Result<Vec<u8>, String> {
+        let coord = self.policy.lock().expect("policy lock poisoned");
+        PolicyEnvelope::encode(&coord.repo.plans, &coord.repo.settings, &coord.repo.pending)
+    }
+
+    /// Imports a CRC32-verified policy bundle (from Android or another Windows PC).
+    /// Blocked during active lock/guard/timer/tamper, and routes every plan through
+    /// `PolicyCoordinator::save_plan` so strict rules can never be bypassed by a crafted file.
+    pub fn import_policy_bundle_bytes(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(usize, DesktopPolicyOverview), String> {
+        let doc = PolicyEnvelope::decode(bytes)?;
+        let clock = current_clock_reading();
+
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let (snap, _, _) = coord.evaluate_snapshot(clock, false);
+        if snap.lock_window_active || snap.tamper_locked {
+            return Err(
+                "در زمان فعال بودن قفل، گارد یا ناهماهنگی ساعت، وارد کردن فایل طرح‌ها مجاز نیست."
+                    .to_string(),
+            );
+        }
+
+        let mut imported_count = 0usize;
+        for incoming in doc.plans {
+            let existing = coord
+                .repo
+                .plans
+                .iter()
+                .find(|p| p.id == incoming.id)
+                .cloned();
+            let pending_id = self.next_id("imp");
+            if coord
+                .save_plan(incoming, existing.as_ref(), clock, pending_id)
+                .is_ok()
+            {
+                imported_count += 1;
+            }
+        }
+
+        self.storage.save_policy(
+            &coord.repo.plans,
+            &coord.repo.settings,
+            &coord.repo.pending,
+            imported_count > 0,
+        )?;
+        self.persist_runtime_from(&coord);
+        let rec = coord.reconcile(clock);
+        let overview = self.build_policy_overview(&coord, rec.snapshot);
+        drop(coord);
+
+        self.scheduler.notify();
+        self.log(
+            "INFO",
+            "sync",
+            format!("بسته طرح‌های تأییدشده (CRC32) وارد شد ({imported_count} طرح پردازش شد)."),
+        );
+        self.persist_diagnostics();
+        Ok((imported_count, overview))
     }
 
     /// Samples host and owned WebView2 processes while tracking previously seen WebView2 PIDs
@@ -645,11 +813,17 @@ impl AppState {
     }
 
     pub fn prepare_shutdown(&self) {
-        self.explicit_exit.store(true, Ordering::SeqCst);
+        if self.explicit_exit.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.benchmark_cancel.store(true, Ordering::SeqCst);
         self.scheduler.stop();
+        self.bridge.stop();
         self.enforcer.stop_all();
         self.foreground_monitor.stop();
+        if let Ok(a) = self.analytics.lock() {
+            let _ = self.storage.save_analytics(&a);
+        }
         self.log(
             "INFO",
             "lifecycle",

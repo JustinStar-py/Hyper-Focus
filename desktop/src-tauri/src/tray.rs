@@ -3,7 +3,7 @@ use crate::state::{AppState, DesktopPolicyOverview};
 use hyperfocus_core::to_persian_digits;
 use hyperfocus_win32::run_focus_overlay_experiment;
 use std::sync::atomic::Ordering;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, Manager};
 
@@ -11,6 +11,9 @@ pub const TRAY_ID: &str = "hyperfocus-tray";
 pub const MENU_OPEN: &str = "open_dashboard";
 pub const MENU_PLANS: &str = "open_plans";
 pub const MENU_TIMER: &str = "open_timer";
+pub const MENU_QUICK_15: &str = "quick_timer_15";
+pub const MENU_QUICK_45: &str = "quick_timer_45";
+pub const MENU_QUICK_60: &str = "quick_timer_60";
 pub const MENU_STATUS: &str = "show_status";
 pub const MENU_OVERLAY: &str = "test_overlay";
 pub const MENU_CANCEL_BENCHMARK: &str = "cancel_benchmark";
@@ -37,17 +40,54 @@ pub fn sync_tray_tooltip(app: &AppHandle, overview: &DesktopPolicyOverview) {
     } else if s.guard_active || s.lock_hours_guard_active {
         "هایپرفوکوس — در دوره گارد".to_string()
     } else if s.settings.master_enabled {
-        "هایپرفوکوس — محافظت آماده (نسخه ۰.۲.۰)".to_string()
+        "هایپرفوکوس — محافظت آماده (نسخه ۱.۰.۰)".to_string()
     } else {
-        "هایپرفوکوس — غیرفعال (نسخه ۰.۲.۰)".to_string()
+        "هایپرفوکوس — غیرفعال (نسخه ۱.۰.۰)".to_string()
     };
     let _ = tray.set_tooltip(Some(&tooltip));
+}
+
+fn trigger_quick_strict_timer(app: &AppHandle, minutes: u32) {
+    let st = app.state::<AppState>();
+    match st.start_one_shot_timer(minutes) {
+        Ok(mut res) => {
+            st.enforcer.sync_with_snapshot(app, &res.state.snapshot);
+            res.state.enforcement = st.current_enforcement_status();
+            sync_tray_tooltip(app, &res.state);
+        }
+        Err(err) => {
+            st.log("WARN", "timer", err);
+        }
+    }
 }
 
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, MENU_OPEN, "باز کردن هایپرفوکوس", true, None::<&str>)?;
     let plans_item = MenuItem::with_id(app, MENU_PLANS, "طرح‌های تمرکز", true, None::<&str>)?;
     let timer_item = MenuItem::with_id(app, MENU_TIMER, "تایمر تمرکز", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let q15_item = MenuItem::with_id(
+        app,
+        MENU_QUICK_15,
+        "تمرکز فوری سخت‌گیر (۱۵ دقیقه)",
+        true,
+        None::<&str>,
+    )?;
+    let q45_item = MenuItem::with_id(
+        app,
+        MENU_QUICK_45,
+        "تمرکز فوری سخت‌گیر (۴۵ دقیقه)",
+        true,
+        None::<&str>,
+    )?;
+    let q60_item = MenuItem::with_id(
+        app,
+        MENU_QUICK_60,
+        "تمرکز فوری سخت‌گیر (۶۰ دقیقه)",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
     let status_item = MenuItem::with_id(app, MENU_STATUS, "نمایش وضعیت", true, None::<&str>)?;
     let overlay_item =
         MenuItem::with_id(app, MENU_OVERLAY, "آزمایش صفحه تمرکز", true, None::<&str>)?;
@@ -66,6 +106,11 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             &open_item,
             &plans_item,
             &timer_item,
+            &sep1,
+            &q15_item,
+            &q45_item,
+            &q60_item,
+            &sep2,
             &status_item,
             &overlay_item,
             &cancel_bench_item,
@@ -74,7 +119,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     )?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("هایپرفوکوس — نسخه ۰.۲.۰")
+        .tooltip("هایپرفوکوس — نسخه ۱.۰.۰")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -106,13 +151,20 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                     app.state::<AppState>().log("ERROR", "tray", err);
                 }
             }
+            MENU_QUICK_15 => trigger_quick_strict_timer(app, 15),
+            MENU_QUICK_45 => trigger_quick_strict_timer(app, 45),
+            MENU_QUICK_60 => trigger_quick_strict_timer(app, 60),
             MENU_STATUS => {
                 if let Err(err) = open_or_focus_dashboard(app, Some("overview")) {
                     app.state::<AppState>().log("ERROR", "tray", err);
                 }
             }
             MENU_OVERLAY => {
-                if app.state::<AppState>().enforcer.is_strict_full_lock_active() {
+                if app
+                    .state::<AppState>()
+                    .enforcer
+                    .is_strict_full_lock_active()
+                {
                     return;
                 }
                 let app_handle = app.clone();

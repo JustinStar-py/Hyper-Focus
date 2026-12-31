@@ -14,6 +14,7 @@ import type {
   Plan,
   PlanState,
   PolicyMutationResult,
+  PolicySyncResult,
   ProcessDiagnostics,
   ProtectionSettings,
   TargetEvaluation,
@@ -56,6 +57,7 @@ let demoPlans: Plan[] = [
     strict: true,
     guardMinutes: 30,
     packages: [],
+    blockedDomains: ['youtube.com', 'instagram.com'],
     muteMessages: true,
   },
   {
@@ -69,6 +71,7 @@ let demoPlans: Plan[] = [
     strict: false,
     guardMinutes: 15,
     packages: ['discord.exe', 'steam.exe', 'telegram.exe'],
+    blockedDomains: ['x.com', 'reddit.com', 'aparat.com'],
     muteMessages: true,
   },
 ];
@@ -88,7 +91,9 @@ let demoTimerDurationMs = 0;
 let demoUi: UiPreferences = {
   themeMode: 'dark',
   reducedMotion: false,
+  browserBridgeEnabled: true,
 };
+let demoAutoStart = true;
 
 const logs: DiagnosticEntry[] = [
   {
@@ -146,9 +151,14 @@ function buildPolicyOverview(): DesktopPolicyOverview {
   }
 
   return {
-    appVersion: '0.2.0',
+    appVersion: '1.0.0',
     isPreviewMock: true,
-    plans: demoPlans.map((p) => ({ ...p, days: [...p.days], packages: [...p.packages] })),
+    plans: demoPlans.map((p) => ({
+      ...p,
+      days: [...p.days],
+      packages: [...p.packages],
+      blockedDomains: [...(p.blockedDomains ?? [])],
+    })),
     settings: { ...demoSettings },
     snapshot: {
       nowEpochMs: now,
@@ -179,6 +189,7 @@ function buildPolicyOverview(): DesktopPolicyOverview {
       muteMessagesActive: demoSettings.masterEnabled && demoSettings.muteMessages && timerActive,
       sensitiveProtectionActive: strictEnabled || timerActive,
       blockedPackages: [],
+      blockedDomains: timerActive ? ['youtube.com', 'instagram.com'] : [],
       nextPlanStartEpochMs: demoSettings.masterEnabled && demoPlans.some((p) => p.enabled)
         ? now + 2 * 3_600_000
         : null,
@@ -200,9 +211,35 @@ function buildPolicyOverview(): DesktopPolicyOverview {
       enforcementHookActive: true,
       systemEventsListening: true,
       enforcedApps: [],
-      blockedAttemptsCount: 0,
-      lastBlockedApp: null,
+      activeBlockedDomains: timerActive ? ['youtube.com', 'instagram.com'] : [],
+      blockedAttemptsCount: 4,
+      lastBlockedApp: 'chrome.exe',
       trayExitLocked: timerActive,
+      autoStartEnabled: demoAutoStart,
+      autoStartLocked: timerActive,
+      browserBridgeEnabled: demoUi.browserBridgeEnabled,
+      browserBridgePort: 47921,
+      browserBridgeConnected: demoUi.browserBridgeEnabled,
+    },
+    analytics: {
+      todayDate: '2026-12-31',
+      todayFocusMinutes: 65,
+      todayCompletedSessions: 2,
+      todayBlockedAttempts: 4,
+      totalFocusMinutes: 420,
+      totalCompletedSessions: 12,
+      totalBlockedAttempts: 29,
+      currentStreakDays: 4,
+      bestStreakDays: 6,
+      last7Days: [
+        { date: '2026-12-25', focusMinutes: 45, completedSessions: 1, blockedAttempts: 3 },
+        { date: '2026-12-26', focusMinutes: 0, completedSessions: 0, blockedAttempts: 0 },
+        { date: '2026-12-27', focusMinutes: 30, completedSessions: 1, blockedAttempts: 2 },
+        { date: '2026-12-28', focusMinutes: 90, completedSessions: 3, blockedAttempts: 7 },
+        { date: '2026-12-29', focusMinutes: 60, completedSessions: 2, blockedAttempts: 5 },
+        { date: '2026-12-30', focusMinutes: 75, completedSessions: 2, blockedAttempts: 8 },
+        { date: '2026-12-31', focusMinutes: 65, completedSessions: 2, blockedAttempts: 4 },
+      ],
     },
   };
 }
@@ -315,7 +352,7 @@ function emptyMilestones(): BenchmarkMilestones {
 function makeIdleBenchmark(): BenchmarkReport {
   return {
     schemaVersion: 2,
-    appVersion: '0.2.0',
+    appVersion: '1.0.0',
     isPreviewMock: true,
     state: 'idle',
     plannedCycles: 50,
@@ -333,7 +370,7 @@ function makeIdleBenchmark(): BenchmarkReport {
 
 function buildDiagnostics(): ProcessDiagnostics {
   return {
-    appVersion: '0.2.0',
+    appVersion: '1.0.0',
     platform: 'browser-preview',
     isPreviewMock: true,
     launchedInBackground: false,
@@ -374,15 +411,20 @@ function buildDiagnostics(): ProcessDiagnostics {
 
 function triggerBrowserDownload(filename: string, content: string, mime: string) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return;
+  try {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    // Non-browser unit-test environments without full Blob URL support.
+  }
 }
 
 export const backend: BackendAdapter = {
@@ -454,6 +496,7 @@ export const backend: BackendAdapter = {
       ...plan,
       id: plan.id.trim() || `demo-plan-${mockSeq++}`,
       packages: plan.type === 'APP_LOCK' ? [...plan.packages] : [],
+      blockedDomains: [...(plan.blockedDomains ?? [])],
     };
     if (existing) {
       demoPlans = demoPlans.map((p) => (p.id === saved.id ? saved : p));
@@ -570,10 +613,50 @@ export const backend: BackendAdapter = {
     themeMode: ThemeMode,
     reducedMotion: boolean,
   ): Promise<DesktopPolicyOverview> {
-    demoUi = { themeMode, reducedMotion };
+    demoUi = { ...demoUi, themeMode, reducedMotion };
     const state = buildPolicyOverview();
     notifyPolicy();
     return state;
+  },
+
+  async setAutostart(enabled: boolean): Promise<DesktopPolicyOverview> {
+    demoAutoStart = enabled;
+    pushLog('INFO', 'autostart', enabled ? 'اجرای خودکار در پیش‌نمایش روشن شد.' : 'اجرای خودکار خاموش شد.');
+    const state = buildPolicyOverview();
+    notifyPolicy();
+    return state;
+  },
+
+  async setBrowserBridge(enabled: boolean): Promise<DesktopPolicyOverview> {
+    demoUi = { ...demoUi, browserBridgeEnabled: enabled };
+    pushLog('INFO', 'bridge', enabled ? 'پل مرورگر در پیش‌نمایش روشن شد.' : 'پل مرورگر خاموش شد.');
+    const state = buildPolicyOverview();
+    notifyPolicy();
+    return state;
+  },
+
+  async exportPolicyBundle(): Promise<PolicySyncResult> {
+    const content = JSON.stringify({ plans: demoPlans, settings: demoSettings }, null, 2);
+    triggerBrowserDownload('hyperfocus-policy-preview.json', content, 'application/json;charset=utf-8');
+    pushLog('INFO', 'sync', 'بسته نمایشی طرح‌ها آماده دانلود شد.');
+    return {
+      completed: true,
+      fileName: 'hyperfocus-policy-preview.json',
+      importedCount: 0,
+      messageFa: 'فایل نمایشی بسته طرح‌ها آماده دانلود شد (در ویندوز با امضای CRC32 ذخیره می‌شود).',
+      state: buildPolicyOverview(),
+    };
+  },
+
+  async importPolicyBundle(): Promise<PolicySyncResult> {
+    pushLog('INFO', 'sync', 'شبیه‌سازی وارد کردن بسته طرح‌ها در پیش‌نمایش انجام شد.');
+    return {
+      completed: true,
+      fileName: 'android-policy-demo.json',
+      importedCount: demoPlans.length,
+      messageFa: 'در پیش‌نمایش مرورگر شبیه‌سازی شد؛ در ویندوز فایل CRC32 اندروید یا دسکتاپ انتخاب می‌شود.',
+      state: buildPolicyOverview(),
+    };
   },
 
   async getDiagnostics(): Promise<ProcessDiagnostics> {
@@ -642,7 +725,7 @@ export const backend: BackendAdapter = {
     const samples: BenchmarkCycleSample[] = [];
     lastBenchmark = {
       schemaVersion: 2,
-      appVersion: '0.1.0',
+      appVersion: '1.0.0',
       isPreviewMock: true,
       state: 'running',
       plannedCycles: bounded,
@@ -789,7 +872,7 @@ export const backend: BackendAdapter = {
 
   async buildClipboardSummary(): Promise<string> {
     return [
-      'Hyper Focus Desktop v0.2.0 — Browser UI Preview (DEMONSTRATION DATA ONLY)',
+      'Hyper Focus Desktop v1.0.0 — Browser UI Preview (DEMONSTRATION DATA ONLY)',
       'Platform: browser-preview',
       `Demo plans: ${demoPlans.length}`,
       'Note: Real memory/WebView2/Win32 measurements require running the Windows binary.',

@@ -121,6 +121,60 @@ fn default_true() -> bool {
     true
 }
 
+/// Normalizes and validates a user-provided domain name for offline website blocking
+/// (e.g. `"https://www.YouTube.com/watch?v=1"` -> `Some("youtube.com")`).
+pub fn normalize_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    let host_part = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    let host = host_part.strip_prefix("www.").unwrap_or(host_part);
+
+    if host.is_empty()
+        || !host.contains('.')
+        || host == "localhost"
+        || host.starts_with('.')
+        || host.contains("..")
+    {
+        return None;
+    }
+
+    let valid_labels = host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    });
+    if !valid_labels {
+        return None;
+    }
+
+    // Reject pure numeric IPv4 literals so local loopback / router IPs are never blocked.
+    if host
+        .split('.')
+        .all(|seg| seg.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+
+    Some(host.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -138,6 +192,8 @@ pub struct Plan {
     pub guard_minutes: i32,
     #[serde(default)]
     pub packages: BTreeSet<String>,
+    #[serde(default)]
+    pub blocked_domains: BTreeSet<String>,
     #[serde(default = "default_true")]
     pub mute_messages: bool,
 }
@@ -164,6 +220,13 @@ impl Plan {
             .all(|p| !p.trim().is_empty() && !p.chars().any(char::is_whitespace));
         if !app_match || !valid_pkgs {
             return Err("برنامه‌های طرح را بررسی کن.".to_string());
+        }
+        let valid_domains = self
+            .blocked_domains
+            .iter()
+            .all(|d| normalize_domain(d).as_deref() == Some(d.as_str()));
+        if !valid_domains {
+            return Err("دامنه وب‌سایت‌های مسدودشده نامعتبر است (مثلاً youtube.com).".to_string());
         }
         Ok(())
     }

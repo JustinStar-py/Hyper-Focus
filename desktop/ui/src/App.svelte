@@ -240,6 +240,90 @@
     }
   }
 
+  async function handleToggleAutostart(enabled: boolean) {
+    busyPolicy = true;
+    try {
+      const updated = await backend.setAutostart(enabled);
+      applyPolicyState(updated);
+      showNotice(
+        'success',
+        enabled
+          ? 'اجرای خودکار هنگام ورود به ویندوز فعال شد.'
+          : 'اجرای خودکار هنگام ورود به ویندوز خاموش شد.',
+      );
+      logs = await backend.getDiagnosticLogs();
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleToggleBrowserBridge(enabled: boolean) {
+    busyPolicy = true;
+    try {
+      const updated = await backend.setBrowserBridge(enabled);
+      applyPolicyState(updated);
+      showNotice(
+        'success',
+        enabled
+          ? 'پل محلی افزونه مرورگر (127.0.0.1:47921) فعال شد.'
+          : 'پل محلی افزونه مرورگر خاموش شد.',
+      );
+      logs = await backend.getDiagnosticLogs();
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleExportPolicyBundle() {
+    busyPolicy = true;
+    try {
+      const res = await backend.exportPolicyBundle();
+      applyPolicyState(res.state);
+      showNotice(res.completed ? 'success' : 'info', res.messageFa);
+      logs = await backend.getDiagnosticLogs();
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleImportPolicyBundle() {
+    busyPolicy = true;
+    try {
+      const res = await backend.importPolicyBundle();
+      applyPolicyState(res.state);
+      showNotice(res.completed ? 'success' : 'info', res.messageFa);
+      logs = await backend.getDiagnosticLogs();
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleQuickFocus(minutes: number) {
+    busyPolicy = true;
+    try {
+      const res = await backend.startOneShotTimer(minutes);
+      applyPolicyState(res.state);
+      showNotice('success', res.messageFa);
+      logs = await backend.getDiagnosticLogs();
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  let analyticsMaxMinutes = $derived(
+    Math.max(30, ...(policy?.analytics.last7Days.map((d) => d.focusMinutes) ?? [0])),
+  );
+
   function openNewPlanEditor() {
     editingPlan = null;
     editorOpen = true;
@@ -541,7 +625,7 @@
       </div>
       <div class="brand-text">
         <h1>هایپرفوکوس</h1>
-        <span class="version-tag">نسخه ۰.۲.۰</span>
+        <span class="version-tag">نسخه ۱.۰.۰</span>
       </div>
     </div>
 
@@ -771,11 +855,20 @@
           </button>
           <button
             type="button"
+            class="btn btn-primary"
+            disabled={busyPolicy || policy.snapshot.timerActive}
+            onclick={() => handleQuickFocus(15)}
+          >
+            <Icon name="lock" size={16} />
+            <span>تمرکز فوری ۱۵ د</span>
+          </button>
+          <button
+            type="button"
             class="btn btn-secondary"
             onclick={() => (activeSection = 'timer')}
           >
             <Icon name="timer" size={16} />
-            <span>تایمر فوری</span>
+            <span>تایمر دلخواه</span>
           </button>
           <button type="button" class="btn btn-secondary" onclick={openNewPlanEditor}>
             <Icon name="plus" size={16} />
@@ -893,6 +986,25 @@
             <dt>قفل خروج از سینی سیستم حین تمرکز سخت‌گیر</dt>
             <dd>{policy.enforcement.trayExitLocked ? 'قفل فعال است' : 'آماده (قفل هنگام جلسه سخت‌گیر)'}</dd>
           </div>
+          <div>
+            <dt>اجرای خودکار هنگام ورود به ویندوز (<bdi dir="ltr" class="ltr-paren">Startup .lnk</bdi>)</dt>
+            <dd>{policy.enforcement.autoStartEnabled ? 'فعال (--background)' : 'غیرفعال'}</dd>
+          </div>
+          <div>
+            <dt>پل محلی افزونه مرورگر (<bdi dir="ltr" class="ltr-paren">127.0.0.1:{policy.enforcement.browserBridgePort}</bdi>)</dt>
+            <dd>
+              {#if !policy.enforcement.browserBridgeEnabled}
+                خاموش
+              {:else if policy.enforcement.browserBridgeConnected}
+                متصل به افزونه مرورگر
+              {:else}
+                روشن · در انتظار افزونه MV3
+              {/if}
+              {#if policy.enforcement.activeBlockedDomains.length > 0}
+                · {toPersianDigits(policy.enforcement.activeBlockedDomains.length)} دامنه مسدود
+              {/if}
+            </dd>
+          </div>
         </dl>
         <div class="action-row">
           <button
@@ -912,6 +1024,54 @@
             <Icon name="performance" size={16} />
             <span>مشاهده معیارهای عملکرد و بنچمارک</span>
           </button>
+        </div>
+      </section>
+
+      <section class="panel panel-elevated">
+        <div class="panel-head">
+          <h3>آمار تمرکز و پیشرفت (۱۰۰٪ محلی)</h3>
+          <span class="badge badge-accent tabular">
+            پیاپی: {toPersianDigits(policy.analytics.currentStreakDays)} روز (رکورد:
+            {toPersianDigits(policy.analytics.bestStreakDays)})
+          </span>
+        </div>
+        <div class="analytics-grid tabular">
+          <div class="kpi-tile">
+            <span class="kpi-label">تمرکز امروز</span>
+            <strong class="kpi-value">
+              {toPersianDigits(policy.analytics.todayFocusMinutes)} دقیقه
+            </strong>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-label">کل دقایق تمرکز</span>
+            <strong class="kpi-value">
+              {toPersianDigits(policy.analytics.totalFocusMinutes)} دقیقه
+            </strong>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-label">جلسات تکمیل‌شده</span>
+            <strong class="kpi-value">
+              {toPersianDigits(policy.analytics.totalCompletedSessions)}
+            </strong>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-label">حواس‌پرتی مسدودشده</span>
+            <strong class="kpi-value">
+              {toPersianDigits(policy.analytics.totalBlockedAttempts)}
+            </strong>
+          </div>
+        </div>
+        <div class="chart-bars" role="img" aria-label="نمودار دقایق تمرکز ۷ روز اخیر">
+          {#each policy.analytics.last7Days as bucket (bucket.date)}
+            {@const pct = Math.round((bucket.focusMinutes / analyticsMaxMinutes) * 100)}
+            <div class="bar-col">
+              <span class="bar-num tabular">{toPersianDigits(bucket.focusMinutes)}</span>
+              <div class="bar-track">
+                <div class="bar-fill" style:height={`${Math.max(bucket.focusMinutes > 0 ? 10 : 0, pct)}%`}></div>
+              </div>
+              <span class="bar-date tabular" dir="ltr">{bucket.date.slice(5)}</span>
+            </div>
+          {/each}
         </div>
       </section>
     {:else if activeSection === 'plans'}
@@ -1068,6 +1228,9 @@
                 {#if plan.packages.length > 0}
                   <span class="app-summary" dir="ltr">{plan.packages.join(', ')}</span>
                 {/if}
+                {#if plan.blockedDomains && plan.blockedDomains.length > 0}
+                  <span class="domain-summary" dir="ltr">{plan.blockedDomains.join(', ')}</span>
+                {/if}
               </div>
 
               {#if lockReason}
@@ -1166,7 +1329,7 @@
             </div>
 
             <p class="footnote">
-              حالت سخت‌گیر نسخه ۰.۲.۰: با شروع تایمر یک‌باره، صفحه قفل تمام‌صفحه بومی Win32 بدون
+              حالت سخت‌گیر نسخه ۱.۰.۰: با شروع تایمر یک‌باره، صفحه قفل تمام‌صفحه بومی Win32 بدون
               دکمه بستن، بدون Esc و بدون Alt+F4 فوراً روی تمام مانیتورها فعال می‌شود و تا پایان کامل
               زمان انتخابی باز می‌ماند.
             </p>
@@ -1267,6 +1430,67 @@
             />
             <span>کاهش حرکت و انیمیشن‌ها (Reduced Motion)</span>
           </label>
+
+          <label class="toggle-line">
+            <input
+              type="checkbox"
+              checked={policy.enforcement.autoStartEnabled}
+              disabled={busyPolicy ||
+                (policy.enforcement.autoStartEnabled && policy.enforcement.autoStartLocked)}
+              onchange={(e) =>
+                handleToggleAutostart((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>
+              اجرای خودکار هنگام ورود به ویندوز (میانبر Startup بدون رجیستری)
+              {#if policy.enforcement.autoStartLocked}
+                · قفل هنگام جلسه سخت‌گیر
+              {/if}
+            </span>
+          </label>
+
+          <label class="toggle-line">
+            <input
+              type="checkbox"
+              checked={policy.ui.browserBridgeEnabled}
+              disabled={busyPolicy ||
+                (policy.ui.browserBridgeEnabled && policy.enforcement.trayExitLocked)}
+              onchange={(e) =>
+                handleToggleBrowserBridge((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>
+              پل محلی افزونه مرورگر (<bdi dir="ltr">127.0.0.1:{policy.enforcement.browserBridgePort}</bdi>) برای
+              مسدودسازی وب‌سایت‌ها
+            </span>
+          </label>
+
+          <div class="sync-card">
+            <div class="sync-head">
+              <strong>همگام‌سازی آفلاین اندروید ↔ ویندوز (بسته CRC32)</strong>
+              <p class="muted">
+                خروجی و ورودی فایل تأییدشده طرح‌ها بین گوشی اندروید و ویندوز بدون سرور ابری.
+              </p>
+            </div>
+            <div class="action-row">
+              <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={busyPolicy}
+                onclick={handleExportPolicyBundle}
+              >
+                <Icon name="download" size={15} />
+                <span>خروجی بسته طرح‌ها (Export)</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={busyPolicy || policy.snapshot.lockWindowActive || policy.snapshot.tamperLocked}
+                onclick={handleImportPolicyBundle}
+              >
+                <Icon name="plans" size={15} />
+                <span>ورودی بسته طرح‌ها (Import)</span>
+              </button>
+            </div>
+          </div>
 
           <dl class="kv-list">
             <div>
@@ -2714,7 +2938,107 @@
     font-weight: 700;
   }
 
+  .analytics-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .kpi-tile {
+    background: var(--inset);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .kpi-label {
+    font-size: 12px;
+    color: var(--subtle);
+  }
+
+  .kpi-value {
+    font-size: 17px;
+    color: var(--ink);
+  }
+
+  .chart-bars {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 10px;
+    align-items: end;
+    padding: 10px 6px 2px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+
+  .bar-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .bar-num {
+    font-size: 11px;
+    color: var(--subtle);
+  }
+
+  .bar-track {
+    width: 100%;
+    max-width: 34px;
+    height: 82px;
+    border-radius: 8px;
+    background: var(--inset);
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+  }
+
+  .bar-fill {
+    width: 100%;
+    background: var(--accent);
+    border-radius: 8px 8px 0 0;
+    transition: height var(--transition-fast);
+  }
+
+  .bar-date {
+    font-size: 11px;
+    color: var(--subtle);
+    font-family: var(--font-mono);
+  }
+
+  .domain-summary {
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--danger-container);
+    color: var(--danger);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+
+  .sync-card {
+    background: var(--inset);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sync-head p {
+    margin: 4px 0 0;
+    font-size: 12px;
+  }
+
   @media (max-width: 960px) {
+    .analytics-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .shell {
       grid-template-columns: 1fr;
     }

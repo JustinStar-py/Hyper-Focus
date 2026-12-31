@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 use hyperfocus_core::{
-    sanitize_diagnostic_text, to_persian_digits, ClockState, DiagnosticEntry, OneShotTimer,
-    PendingChange, Plan, PolicyEnvelope, PolicyRepoState, ProtectionSettings, RuntimeClockAndTimer,
-    MAX_DIAGNOSTIC_LOG_ENTRIES,
+    sanitize_diagnostic_text, to_persian_digits, ClockState, DiagnosticEntry, FocusAnalytics,
+    OneShotTimer, PendingChange, Plan, PolicyEnvelope, PolicyRepoState, ProtectionSettings,
+    RuntimeClockAndTimer, MAX_DIAGNOSTIC_LOG_ENTRIES,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -15,12 +15,19 @@ pub const POLICY_STATE_FILE: &str = "policy_state.json";
 pub const POLICY_BACKUP_FILE: &str = "policy_state.backup.json";
 pub const RUNTIME_STATE_FILE: &str = "runtime_state.json";
 pub const DIAGNOSTIC_RING_FILE: &str = "diag_ring.json";
+pub const FOCUS_STATS_FILE: &str = "focus_stats.json";
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
     pub theme_mode: String,
     pub reduced_motion: bool,
+    #[serde(default = "default_true")]
+    pub browser_bridge_enabled: bool,
 }
 
 impl Default for UiPreferences {
@@ -28,6 +35,7 @@ impl Default for UiPreferences {
         Self {
             theme_mode: "dark".to_string(),
             reduced_motion: false,
+            browser_bridge_enabled: true,
         }
     }
 }
@@ -178,6 +186,10 @@ impl PolicyStorage {
 
     fn diag_path(&self) -> PathBuf {
         self.dir.join(DIAGNOSTIC_RING_FILE)
+    }
+
+    fn analytics_path(&self) -> PathBuf {
+        self.dir.join(FOCUS_STATS_FILE)
     }
 
     /// Never panics. Restores automatically from verified CRC32 backup if primary is corrupt.
@@ -360,6 +372,23 @@ impl PolicyStorage {
             .map_err(|e| format!("سریال‌سازی لاگ تشخیصی ناموفق بود: {e}"))?;
         atomic_write_bytes(&self.diag_path(), &bytes)
     }
+
+    pub fn load_analytics(&self) -> FocusAnalytics {
+        let path = self.analytics_path();
+        if !path.exists() {
+            return FocusAnalytics::default();
+        }
+        fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<FocusAnalytics>(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_analytics(&self, analytics: &FocusAnalytics) -> Result<(), String> {
+        let bytes = serde_json::to_vec(analytics)
+            .map_err(|e| format!("سریال‌سازی آمار تمرکز ناموفق بود: {e}"))?;
+        atomic_write_bytes(&self.analytics_path(), &bytes)
+    }
 }
 
 #[cfg(test)]
@@ -391,6 +420,7 @@ mod tests {
             strict: true,
             guard_minutes: 30,
             packages: BTreeSet::new(),
+            blocked_domains: BTreeSet::new(),
             mute_messages: true,
         }
     }
@@ -448,6 +478,7 @@ mod tests {
             ui: UiPreferences {
                 theme_mode: "light".to_string(),
                 reduced_motion: true,
+                browser_bridge_enabled: false,
             },
         };
         storage.save_runtime(&rt).expect("save runtime");

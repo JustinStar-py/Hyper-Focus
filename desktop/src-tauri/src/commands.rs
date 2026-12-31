@@ -7,7 +7,7 @@ use hyperfocus_core::{
     Plan, ProcessDiagnostics, ProtectionSettings, MAX_BENCHMARK_CYCLES,
 };
 use hyperfocus_win32::{
-    discover_desktop_apps, pick_save_report_path, run_focus_overlay_experiment,
+    discover_desktop_apps, pick_open_json_path, pick_save_report_path, run_focus_overlay_experiment,
 };
 use serde::Serialize;
 use std::sync::atomic::Ordering;
@@ -23,7 +23,17 @@ pub struct ExportReportResult {
     pub bytes_written: Option<usize>,
 }
 
-// ---------------- Policy Engine & Storage Commands (v0.1.0) ----------------
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicySyncResult {
+    pub completed: bool,
+    pub file_name: Option<String>,
+    pub imported_count: usize,
+    pub message_fa: String,
+    pub state: DesktopPolicyOverview,
+}
+
+// ---------------- Policy Engine & Storage Commands (v1.0.0) ----------------
 
 #[tauri::command]
 pub fn get_policy_state(state: State<'_, AppState>) -> DesktopPolicyOverview {
@@ -39,7 +49,7 @@ pub fn list_desktop_apps() -> Vec<DesktopAppCandidate> {
 pub fn reconcile_policy(app: AppHandle, state: State<'_, AppState>) -> DesktopPolicyOverview {
     let mut overview = state.reconcile_policy("manual");
     state.enforcer.sync_with_snapshot(&app, &overview.snapshot);
-    overview.enforcement = state.enforcer.status();
+    overview.enforcement = state.current_enforcement_status();
     sync_tray_tooltip(&app, &overview);
     overview
 }
@@ -53,7 +63,7 @@ pub fn save_plan(
 ) -> Result<PolicyMutationResult, String> {
     let mut res = state.save_plan(plan, original)?;
     state.enforcer.sync_with_snapshot(&app, &res.state.snapshot);
-    res.state.enforcement = state.enforcer.status();
+    res.state.enforcement = state.current_enforcement_status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -66,7 +76,7 @@ pub fn delete_plan(
 ) -> Result<PolicyMutationResult, String> {
     let mut res = state.delete_plan(plan)?;
     state.enforcer.sync_with_snapshot(&app, &res.state.snapshot);
-    res.state.enforcement = state.enforcer.status();
+    res.state.enforcement = state.current_enforcement_status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -80,7 +90,7 @@ pub fn update_settings(
 ) -> Result<PolicyMutationResult, String> {
     let mut res = state.update_settings(next, previous)?;
     state.enforcer.sync_with_snapshot(&app, &res.state.snapshot);
-    res.state.enforcement = state.enforcer.status();
+    res.state.enforcement = state.current_enforcement_status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -93,7 +103,7 @@ pub fn cancel_pending_change(
 ) -> Result<PolicyMutationResult, String> {
     let mut res = state.cancel_pending_change(&id)?;
     state.enforcer.sync_with_snapshot(&app, &res.state.snapshot);
-    res.state.enforcement = state.enforcer.status();
+    res.state.enforcement = state.current_enforcement_status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -106,7 +116,7 @@ pub fn start_one_shot_timer(
 ) -> Result<PolicyMutationResult, String> {
     let mut res = state.start_one_shot_timer(minutes)?;
     state.enforcer.sync_with_snapshot(&app, &res.state.snapshot);
-    res.state.enforcement = state.enforcer.status();
+    res.state.enforcement = state.current_enforcement_status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -118,6 +128,102 @@ pub fn set_ui_preferences(
     reduced_motion: bool,
 ) -> Result<DesktopPolicyOverview, String> {
     state.set_ui_preferences(theme_mode, reduced_motion)
+}
+
+#[tauri::command]
+pub fn set_autostart(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<DesktopPolicyOverview, String> {
+    state.set_autostart(enabled)
+}
+
+#[tauri::command]
+pub fn set_browser_bridge(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<DesktopPolicyOverview, String> {
+    state.set_browser_bridge(enabled)
+}
+
+#[tauri::command]
+pub async fn export_policy_bundle(app: AppHandle) -> Result<PolicySyncResult, String> {
+    let bytes = app.state::<AppState>().export_policy_bundle_bytes()?;
+    let selected = tauri::async_runtime::spawn_blocking(|| {
+        pick_save_report_path(ExportFormat::Json, "hyperfocus-policy-bundle.json")
+    })
+    .await
+    .map_err(|e| format!("باز کردن دیالوگ ذخیره بسته طرح‌ها ناموفق بود: {e}"))??;
+
+    let st = app.state::<AppState>();
+    let Some(path) = selected else {
+        return Ok(PolicySyncResult {
+            completed: false,
+            file_name: None,
+            imported_count: 0,
+            message_fa: "خروجی گرفتن از بسته طرح‌ها لغو شد.".to_string(),
+            state: st.collect_policy_overview(),
+        });
+    };
+
+    std::fs::write(&path, &bytes)
+        .map_err(|e| sanitize_diagnostic_text(&format!("نوشتن فایل بسته طرح‌ها ناموفق بود: {e}")))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    st.log(
+        "INFO",
+        "sync",
+        format!("بسته CRC32 طرح‌ها ذخیره شد ({} بایت).", bytes.len()),
+    );
+    st.persist_diagnostics();
+    Ok(PolicySyncResult {
+        completed: true,
+        file_name,
+        imported_count: 0,
+        message_fa: "بسته تأییدشده طرح‌ها (سازگار با اندروید و ویندوز) با موفقیت ذخیره شد."
+            .to_string(),
+        state: st.collect_policy_overview(),
+    })
+}
+
+#[tauri::command]
+pub async fn import_policy_bundle(app: AppHandle) -> Result<PolicySyncResult, String> {
+    let selected = tauri::async_runtime::spawn_blocking(pick_open_json_path)
+        .await
+        .map_err(|e| format!("باز کردن دیالوگ انتخاب فایل ناموفق بود: {e}"))??;
+
+    let st = app.state::<AppState>();
+    let Some(path) = selected else {
+        return Ok(PolicySyncResult {
+            completed: false,
+            file_name: None,
+            imported_count: 0,
+            message_fa: "وارد کردن بسته طرح‌ها لغو شد.".to_string(),
+            state: st.collect_policy_overview(),
+        });
+    };
+
+    let bytes = std::fs::read(&path).map_err(|e| {
+        sanitize_diagnostic_text(&format!("خواندن فایل بسته طرح‌ها ناموفق بود: {e}"))
+    })?;
+    let (count, mut overview) = st.import_policy_bundle_bytes(&bytes)?;
+    st.enforcer.sync_with_snapshot(&app, &overview.snapshot);
+    overview.enforcement = st.current_enforcement_status();
+    sync_tray_tooltip(&app, &overview);
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    Ok(PolicySyncResult {
+        completed: true,
+        file_name,
+        imported_count: count,
+        message_fa: format!("{count} طرح از بسته تأییدشده CRC32 با موفقیت وارد شد."),
+        state: overview,
+    })
 }
 
 // ---------------- Diagnostics, Overlay & Benchmark Commands ----------------

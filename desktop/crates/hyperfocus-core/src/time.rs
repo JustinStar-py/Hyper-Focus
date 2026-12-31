@@ -166,6 +166,21 @@ impl CivilDate {
         self.days_since_epoch
     }
 
+    /// Howard Hinnant's exact `civil_from_days` algorithm (`(year, month, day)`).
+    pub fn to_ymd(self) -> (i32, u8, u8) {
+        let z = self.days_since_epoch + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = y + if m <= 2 { 1 } else { 0 };
+        (year as i32, m as u8, d as u8)
+    }
+
     pub fn plus_days(self, delta: i64) -> Self {
         Self {
             days_since_epoch: self.days_since_epoch + delta,
@@ -228,6 +243,7 @@ mod tests {
     #[test]
     fn tehran_epoch_roundtrip_matches_known_iso_timestamps() {
         let mon = CivilDate::from_ymd(2026, 12, 7);
+        assert_eq!(mon.to_ymd(), (2026, 12, 7));
         assert_eq!(mon.day_of_week(), DayOfWeek::Monday);
         assert_eq!(
             mon.at_time_tehran_epoch_ms(LocalTime::from_hm_unchecked(0, 0)),
