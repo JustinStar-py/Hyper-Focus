@@ -7,7 +7,9 @@ pub mod single_instance;
 pub use file_dialog::pick_save_report_path;
 pub use foreground::ForegroundMonitor;
 pub use overlay::run_focus_overlay_experiment;
-pub use process_metrics::{CpuUsageSampler, HostMetricsSample, WebView2MetricsSample};
+pub use process_metrics::{
+    sample_host_and_owned_webview2, CpuUsageSampler, HostMetricsSample, WebView2MetricsSample,
+};
 pub use single_instance::SingleInstanceLock;
 
 pub fn platform_label() -> &'static str {

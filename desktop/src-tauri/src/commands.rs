@@ -48,15 +48,11 @@ pub fn set_foreground_monitoring(
     if enabled {
         let app_clone = app.clone();
         let cb = Arc::new(move |info| {
+            let _ = app_clone.emit("hf:foreground-changed", &info);
             let st = app_clone.state::<AppState>();
             if let Ok(mut cur) = st.current_foreground.lock() {
                 *cur = Some(info);
-            }
-            if let Ok(cur) = st.current_foreground.lock() {
-                if let Some(latest) = cur.as_ref() {
-                    let _ = app_clone.emit("hf:foreground-changed", latest);
-                }
-            }
+            };
         });
         state.foreground_monitor.start(state.started_at, cb)?;
         state.log(
