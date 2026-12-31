@@ -1,43 +1,23 @@
-# Hyper Focus Desktop v0.0.2 — Device Validation & Benchmark Matrix
+# Hyper Focus Desktop Test Matrix (`v0.1.0`)
 
-این ماتریس برای اعتبارسنجی واقعی نسخه آزمایشی `v0.0.2` روی یک سیستم واقعی **Windows 10 (22H2+) / Windows 11 x64** تدوین شده است. تا پیش از اجرای این آزمون‌ها روی ویندوز واقعی، هیچ هدف عملکردی «تأییدشده» محسوب نمی‌شود.
+## 1. Automated CI Checks (`desktop-build.yml`)
 
-## ۱. پیش‌نیاز و دانلود خروجی‌ها (بدون SDK محلی)
+| Suite | Runner | What Is Verified |
+|---|---|---|
+| `cargo fmt --all -- --check` | Linux & Windows | Consistent Rust formatting across all 4 crates |
+| `cargo clippy --locked -- -D warnings` | Linux & Windows | Zero compiler or Clippy warnings |
+| `hyperfocus-core` unit + `conformance_vectors` | Linux & Windows | All 5 shared JSON specs (`weekly_coverage`, `plan_engine`, `loosening`, `timer_and_delay`, `clock_consistency`), 10,080-minute brute-force oracle, IEEE CRC32 tamper detection, 6-hour delayed loosening lifecycle |
+| `hyperfocus-storage` unit tests | Linux & Windows | Atomic write + CRC32 bit-flip corruption detection + automatic backup restore + runtime/timer reload + 50-entry bounded diagnostic ring |
+| `tsc` + `svelte-check` + `vitest` | Linux | TypeScript types, Svelte 5 templates, Persian formatters, `Asia/Tehran` clock/span helpers, preview mock adapter |
+| Production mock exclusion | Linux & Windows | Verifies `__HYPERFOCUS_PREVIEW_MOCK_ONLY__` is absent from `desktop/ui/dist/` |
+| Playwright RTL screenshots | Linux (Chromium) | Captures 6 Persian RTL screenshots across Overview, Plans + Plan Editor, Timer, Settings (Light Theme), Performance (Dark Theme), and Reports |
 
-1. از آخرین اجرای موفق ورک‌فلو `Build Hyper Focus Desktop (PoC)` در GitHub Actions، آرتیفکت‌های زیر را دانلود کنید:
-   - `HyperFocus-Desktop-Setup-x64` (نصاب NSIS) یا `HyperFocus-Desktop-Portable-x64` (نسخهٔ پرتابل)
-   - `HyperFocus-Desktop-Checksums` (`SHA256SUMS.txt`)
-   - `HyperFocus-Desktop-UI-Preview` (پیش‌نمایش مرورگر)
-   - `HyperFocus-Desktop-Screenshots` (اسکرین‌شات‌های CI)
-2. صحت فایل دانلودی را با PowerShell بسنجید:
-   ```powershell
-   Get-FileHash .\HyperFocus-Desktop-0.0.2-x64-setup.exe -Algorithm SHA256
-   ```
-   و حجم نصاب ثبت‌شده در `SHA256SUMS.txt` را با هدف `< 20 MB` مقایسه کنید.
+## 2. Real Windows Device Verification Checklist (`v0.1.0`)
 
-## ۲. جدول آزمون‌های دستگاهی ویندوز
-
-| # | سناریو | روش اجرا | رفتار مورد انتظار و معیار پذیرش |
-| :-: | :--- | :--- | :--- |
-| ۱ | **شروع پس‌زمینه (`--background`)** | اجرای `hyper-focus.exe --background` و انتظار ۶۰ ثانیه بدون بازکردن داشبورد | آیکون سینی سیستم ظاهر شود، **۰** پروسهٔ `msedgewebview2.exe` فرزند ایجاد شود، و Private Working Set میزبان **زیر ۱۸ MB** باشد. |
-| ۲ | **ساخت، تخریب و بازگشایی داشبورد** | کلیک روی آیکون Tray ← بررسی نمایش فارسی RTL ← بستن پنجره با دکمه `×` ← انتظار ۱۰ ثانیه ← بازکردن مجدد از Tray | با بستن پنجره، همهٔ `msedgewebview2.exe` متعلق به اپ ظرف **۱۰ ثانیه** خارج شوند، موتور Rust و Tray زنده بمانند، و حافظهٔ میزبان **زیر ۲۵ MB** باشد. |
-| ۳ | **جلوگیری از پنجرهٔ تکراری و تک‌نمونه‌ای** | کلیک چندبارهٔ سریع روی آیکون Tray و اجرای مجدد `hyper-focus.exe` | فقط یک پنجرهٔ داشبورد باز بماند و نمونهٔ دوم برنامه بدون کرش خارج شود. |
-| ۴ | **منوی سینی سیستم فارسی بدون پنجرهٔ باز** | بستن داشبورد ← راست‌کلیک روی Tray ← تست هر ۴ گزینه (`باز کردن هایپرفوکوس`, `نمایش وضعیت`, `آزمایش صفحه تمرکز`, `خروج کامل`) | صفحه تمرکز بومی حتی با **۰ پنجرهٔ WebView** باز نمایش داده شود؛ `خروج کامل` کل پروسه را بدون باقی‌ماندن Handle/پروسه ببندد. |
-| ۵ | **صفحه تمرکز بومی Win32** | اجرا از داشبورد و از Tray روی سیستم تک‌مانیتوره و چندمانیتوره (با DPIهای متفاوت مثل ۱۰۰٪ و ۱۵۰٪)، شامل تست `Esc`، `Alt+F4`، دکمه بستن و ۵ ثانیه | نمایش فوری با تأخیر نخستین ترسیم **زیر ۱۵۰ ms**، خوانایی متن فارسی RTL، خروج فوری با کلید `Esc` و `Alt+F4` (بدون گیرکردن روی چند مانیتور)، خروج با دکمهٔ بستن، خروج خودکار پس از ۵ ثانیه، و بازگشت ایمن به دسکتاپ بدون اختلال در سایر برنامه‌ها. |
-| ۶ | **شناسایی برنامهٔ فعال (رویدادمحور)** | روشن کردن پایش در بخش «آزمایش‌های بومی» ← سوییچ به Notepad/Chrome (Win32)، Settings/Calculator (MSIX) و یک Command Prompt با دسترسی Admin (UIPI) | نام فایل اجرایی یا AUMID به‌درستی نمایش داده شود، اپ Elevated بدون کرش با وضعیت «سطح دسترسی بالاتر» ثبت شود، و پس از خاموش کردن پایش دیگر به‌روزرسانی نشود. |
-| ۷ | **آزمایش ۵۰ مرحله‌ای و لغوپذیری** | ابتدا تست لغو در میانهٔ کار (از داشبورد یا منوی سینی سیستم «لغو آزمایش چرخه‌ای»)؛ سپس اجرای کامل ۵۰ چرخه | لغو میان‌چرخه هیچ نمونهٔ ناقص یا خطای timeout جعلی ثبت نکند؛ در اجرای ۵۰ چرخه، خروج واقعی WebView2 (`Some(0)`) در هر چرخه **≤ ۱۰ ثانیه**، رشد حافظه ۱۰ تا ۵۰ **کمتر از ۵ MB**، ثبت تغییر Handle (کل و ۱۰→۵۰)، GDI/USER و CPU بیکار پس از آزمایش. |
-| ۸ | **خروجی گزارش ایزوله و حریم خصوصی** | ذخیرهٔ گزارش با هر دو فرمت `CSV` و `JSON` به مسیر انتخابی و بررسی لاگ قبل/بعد حافظه و «کپی اطلاعات عیب‌یابی» | دیالوگ بومی Save File در پروسه کمکی ایزوله باز شود، فایل سالم ذخیره شود، پس از ذخیره `Private Bytes` و `Handles` میزبان جهش غیرعادی نداشته باشند، و هیچ دادهٔ شخصی در گزارش وجود نداشته باشد. |
-| ۹ | **مصرف CPU در حالت بیکار** | بستن داشبورد و اندازه‌گیری ۳۰ دقیقه‌ای در حالت Tray-Only با PowerShell / Task Manager | میانگین CPU پروسهٔ `hyper-focus.exe` **کمتر از ۰.۱٪** باشد. |
-| ۱۰ | **نصب و حذف کاربرمحور (NSIS)** | اجرای `HyperFocus-Desktop-0.0.1-x64-setup.exe` با کاربر عادی (بدون Admin) و سپس Uninstall از Windows Settings | بدون درخواست UAC نصب شود، به‌درستی اجرا شود و پس از Uninstall فایل‌ها و منوی استارت به‌طور تمیز حذف شوند. |
-
-## ۳. اسکریپت PowerShell مستقل برای راستی‌آزمایی بیرونی حافظه و CPU
-
-برای مقایسهٔ آمار درون‌برنامه‌ای با شمارنده‌های رسمی ویندوز (بدون نصب هیچ ابزاری):
-
-```powershell
-$proc = Get-Process -Name "hyper-focus" -ErrorAction Stop
-$hostPid = $proc.Id
-$wv2 = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
-  Where-Object { $_.ParentProcessId -eq $hostPid }
-Write-Host "Host PID: $hostPid | WorkingSet(MB): $([Math]::Round($proc.WorkingSet64/1MB,2)) | PrivateMem(MB): $([Math]::Round($proc.PrivateMemorySize64/1MB,2)) | Handles: $($proc.HandleCount) | Threads: $($proc.Threads.Count) | Direct WebView2 Children: $($wv2.Count)"
-```
+1. Launch `hyper-focus.exe --background`; verify Tray starts with 0 `msedgewebview2.exe` processes and tooltip updates.
+2. Create a strict overnight plan (e.g., `23:00–05:00`, guard 30m) + an app plan (`discord.exe`); exit cleanly via «خروج کامل», relaunch, and confirm plans reload from `%LOCALAPPDATA%\HyperFocus\policy_state.json`.
+3. Modify a character in `policy_state.json` (after saving a second plan so backup exists); relaunch and confirm CRC32 detects corruption and restores automatically from `policy_state.backup.json` with a diagnostic banner.
+4. Request disabling/deleting a strict plan while master is enabled; confirm a 6-hour pending request appears and «لغو درخواست» cancels it immediately.
+5. Start a 1–5 minute one-shot timer; close the dashboard (verifying WebView2 exits), wait, reopen, and verify the countdown persisted across close/reopen and across full exit/relaunch.
+6. Toggle Dark ↔ Light theme and Reduced Motion; confirm persistence across dashboard destroy/recreate.
+7. Trigger Native Win32 Focus Overlay and dismiss via `Esc`, Close Button, `Alt+F4`, and 5s timeout.

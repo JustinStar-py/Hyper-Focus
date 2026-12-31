@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "description": "PlanEngine evaluation vectors mirroring Android PlanEngineTest.kt in Asia/Tehran (+03:30)",
+  "cases": [
+    {
+      "name": "saturday_before_guard_editable",
+      "nowEpochMs": 1797101999000,
+      "nowIsoTehran": "2026-12-12T22:29:59+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "SCHEDULED" },
+        "canEditSleep": true,
+        "canDisableMaster": true,
+        "phoneLockActive": false,
+        "strictPhoneLockActive": false,
+        "lockHoursActive": false,
+        "lockHoursGuardActive": false,
+        "nextBoundaryEpochMs": 1797102000000
+      }
+    },
+    {
+      "name": "saturday_in_guard_locks_plan_and_master",
+      "nowEpochMs": 1797102000000,
+      "nowIsoTehran": "2026-12-12T22:30:00+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "GUARD" },
+        "canEditSleep": false,
+        "canEditOther": true,
+        "canDisableMaster": false,
+        "phoneLockActive": false,
+        "strictPhoneLockActive": false,
+        "lockHoursActive": false,
+        "lockHoursGuardActive": true,
+        "nextBoundaryEpochMs": 1797103800000
+      }
+    },
+    {
+      "name": "saturday_active_start_and_overnight_end",
+      "nowEpochMs": 1797103800000,
+      "nowIsoTehran": "2026-12-12T23:00:00+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "ACTIVE" },
+        "canEditSleep": false,
+        "canDisableMaster": false,
+        "phoneLockActive": true,
+        "strictPhoneLockActive": true,
+        "lockHoursActive": true,
+        "lockHoursGuardActive": false,
+        "nextBoundaryEpochMs": 1797125400000
+      }
+    },
+    {
+      "name": "sunday_045959_still_active",
+      "nowEpochMs": 1797125399000,
+      "nowIsoTehran": "2026-12-13T04:59:59+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "ACTIVE" },
+        "phoneLockActive": true,
+        "strictPhoneLockActive": true,
+        "nextBoundaryEpochMs": 1797125400000
+      }
+    },
+    {
+      "name": "sunday_050000_released",
+      "nowEpochMs": 1797125400000,
+      "nowIsoTehran": "2026-12-13T05:00:00+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "SCHEDULED" },
+        "phoneLockActive": false,
+        "strictPhoneLockActive": false,
+        "lockHoursActive": false
+      }
+    },
+    {
+      "name": "sunday_230000_next_plan_is_next_saturday",
+      "nowEpochMs": 1797190200000,
+      "nowIsoTehran": "2026-12-13T23:00:00+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "SCHEDULED" },
+        "phoneLockActive": false,
+        "nextPlanStartEpochMs": 1797708600000
+      }
+    },
+    {
+      "name": "guard_crosses_midnight_friday_2215",
+      "nowEpochMs": 1797014700000,
+      "nowIsoTehran": "2026-12-11T22:15:00+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "00:15", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 120, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "planStates": { "sleep": "GUARD" }
+      }
+    },
+    {
+      "name": "overlapping_and_adjacent_app_plans",
+      "nowEpochMs": 1797091200000,
+      "nowIsoTehran": "2026-12-12T19:30:00+03:30",
+      "timerRemainingMs": 0,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "b", "name": "ب", "type": "APP_LOCK", "enabled": true, "startTime": "19:00", "endTime": "21:00", "days": [6], "strict": false, "guardMinutes": 30, "packages": ["two", "both"], "muteMessages": true },
+        { "id": "a", "name": "الف", "type": "APP_LOCK", "enabled": true, "startTime": "17:00", "endTime": "20:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": ["one", "both"], "muteMessages": true },
+        { "id": "c", "name": "ج", "type": "APP_LOCK", "enabled": true, "startTime": "21:00", "endTime": "22:00", "days": [6], "strict": false, "guardMinutes": 30, "packages": ["two", "both"], "muteMessages": true }
+      ],
+      "expected": {
+        "blockedPackages": ["both", "one", "two"],
+        "strictFocusActive": true,
+        "strictPhoneLockActive": false,
+        "releaseForBothEpochMs": 1797100200000,
+        "releaseForOneEpochMs": 1797093000000
+      }
+    },
+    {
+      "name": "master_off_with_active_timer_and_overlap_release",
+      "nowEpochMs": 1797103200000,
+      "nowIsoTehran": "2026-12-12T22:50:00+03:30",
+      "timerRemainingMs": 1800000,
+      "clockSuspect": false,
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "expected": {
+        "phoneLockActive": true,
+        "strictPhoneLockActive": true,
+        "canEditOther": false,
+        "releaseGlobalEpochMs": 1797125400000
+      }
+    }
+  ]
+}

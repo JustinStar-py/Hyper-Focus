@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "description": "Loosening, coverage, settings split, and non-undoable tightening vectors mirroring Android LooseningOracleTest.kt",
+  "windowCoversCases": [
+    { "name": "overnight_23_05_covers_00_05", "newStart": "23:00", "newEnd": "05:00", "oldStart": "00:00", "oldEnd": "05:00", "expected": true },
+    { "name": "later_start_2330_05_does_not_cover_23_05", "newStart": "23:30", "newEnd": "05:00", "oldStart": "23:00", "oldEnd": "05:00", "expected": false },
+    { "name": "wider_22_06_covers_23_05", "newStart": "22:00", "newEnd": "06:00", "oldStart": "23:00", "oldEnd": "05:00", "expected": true },
+    { "name": "equal_start_end_rejected", "newStart": "23:00", "newEnd": "23:00", "oldStart": "23:00", "oldEnd": "05:00", "expected": false }
+  ],
+  "planChangeDelayCases": [
+    {
+      "name": "deleting_narrow_plan_fully_covered_by_wide_plan_is_immediate",
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "narrow", "name": "باریک", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true },
+        { "id": "wide", "name": "وسیع", "type": "PHONE_LOCK", "enabled": true, "startTime": "22:00", "endTime": "06:00", "days": [1, 2, 3, 4, 5, 6, 7], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "targetId": "narrow",
+      "newPlan": null,
+      "expectedNeedsDelay": false
+    },
+    {
+      "name": "deleting_narrow_plan_when_wide_does_not_mute_requires_delay",
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "narrow", "name": "باریک", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true },
+        { "id": "wide", "name": "وسیع", "type": "PHONE_LOCK", "enabled": true, "startTime": "22:00", "endTime": "06:00", "days": [1, 2, 3, 4, 5, 6, 7], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": false }
+      ],
+      "targetId": "narrow",
+      "newPlan": null,
+      "expectedNeedsDelay": true
+    },
+    {
+      "name": "disabling_sole_strict_plan_requires_6h_delay",
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "targetId": "sleep",
+      "newPlan": { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": false, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true },
+      "expectedNeedsDelay": true
+    },
+    {
+      "name": "widening_strict_plan_is_immediate",
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "targetId": "sleep",
+      "newPlan": { "id": "sleep", "name": "خواب طولانی", "type": "PHONE_LOCK", "enabled": true, "startTime": "22:30", "endTime": "05:30", "days": [6, 7], "strict": true, "guardMinutes": 45, "packages": [], "muteMessages": true },
+      "expectedNeedsDelay": false
+    }
+  ],
+  "settingsSplitCases": [
+    {
+      "name": "tighten_mute_while_loosening_master_splits_into_partial",
+      "plans": [
+        { "id": "sleep", "name": "خواب", "type": "PHONE_LOCK", "enabled": true, "startTime": "23:00", "endTime": "05:00", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "current": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "requested": { "masterEnabled": false, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": true, "allowRepeatedCalls": false },
+      "expectedImmediate": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": true, "allowRepeatedCalls": false },
+      "expectedHasDeferred": true
+    }
+  ],
+  "applySettingsOpCases": [
+    {
+      "name": "later_tightening_on_lock_hours_is_never_undone",
+      "base": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": true, "muteMessages": true, "allowRepeatedCalls": false },
+      "target": { "masterEnabled": false, "lockHoursStart": "23:30", "lockHoursEnd": "04:30", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": true },
+      "current": { "masterEnabled": true, "lockHoursStart": "22:00", "lockHoursEnd": "05:00", "rejectCalls": true, "muteMessages": true, "allowRepeatedCalls": false },
+      "expectedApplied": { "masterEnabled": false, "lockHoursStart": "22:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": true }
+    }
+  ]
+}

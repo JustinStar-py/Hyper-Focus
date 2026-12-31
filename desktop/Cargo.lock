@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "hyperfocus-core"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1198,9 +1198,10 @@ dependencies = [
 
 [[package]]
 name = "hyperfocus-desktop"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "hyperfocus-core",
+ "hyperfocus-storage",
  "hyperfocus-win32",
  "serde",
  "serde_json",
@@ -1209,8 +1210,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperfocus-storage"
+version = "0.1.0"
+dependencies = [
+ "hyperfocus-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hyperfocus-win32"
-version = "0.0.2"
+version = "0.1.0"
 dependencies = [
  "hyperfocus-core",
  "windows",

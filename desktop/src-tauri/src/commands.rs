@@ -1,9 +1,10 @@
 use crate::benchmark::start_cycle_benchmark;
-use crate::state::AppState;
+use crate::state::{AppState, DesktopPolicyOverview, PolicyMutationResult};
+use crate::tray::sync_tray_tooltip;
 use hyperfocus_core::{
     report_to_csv, report_to_json, sanitize_diagnostic_text, BenchmarkConfig, BenchmarkReport,
-    DiagnosticEntry, ExportFormat, MemoryMeasurement, OverlayExperimentResult, ProcessDiagnostics,
-    MAX_BENCHMARK_CYCLES,
+    DiagnosticEntry, ExportFormat, MemoryMeasurement, OverlayExperimentResult, Plan,
+    ProcessDiagnostics, ProtectionSettings, MAX_BENCHMARK_CYCLES,
 };
 use hyperfocus_win32::{pick_save_report_path, run_focus_overlay_experiment};
 use serde::Serialize;
@@ -19,6 +20,88 @@ pub struct ExportReportResult {
     pub file_name: Option<String>,
     pub bytes_written: Option<usize>,
 }
+
+// ---------------- Policy Engine & Storage Commands (v0.1.0) ----------------
+
+#[tauri::command]
+pub fn get_policy_state(state: State<'_, AppState>) -> DesktopPolicyOverview {
+    state.collect_policy_overview()
+}
+
+#[tauri::command]
+pub fn reconcile_policy(app: AppHandle, state: State<'_, AppState>) -> DesktopPolicyOverview {
+    let overview = state.reconcile_policy("manual");
+    sync_tray_tooltip(&app, &overview);
+    overview
+}
+
+#[tauri::command]
+pub fn save_plan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plan: Plan,
+    original: Option<Plan>,
+) -> Result<PolicyMutationResult, String> {
+    let res = state.save_plan(plan, original)?;
+    sync_tray_tooltip(&app, &res.state);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn delete_plan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plan: Plan,
+) -> Result<PolicyMutationResult, String> {
+    let res = state.delete_plan(plan)?;
+    sync_tray_tooltip(&app, &res.state);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    next: ProtectionSettings,
+    previous: ProtectionSettings,
+) -> Result<PolicyMutationResult, String> {
+    let res = state.update_settings(next, previous)?;
+    sync_tray_tooltip(&app, &res.state);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn cancel_pending_change(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<PolicyMutationResult, String> {
+    let res = state.cancel_pending_change(&id)?;
+    sync_tray_tooltip(&app, &res.state);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn start_one_shot_timer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    minutes: u32,
+) -> Result<PolicyMutationResult, String> {
+    let res = state.start_one_shot_timer(minutes)?;
+    sync_tray_tooltip(&app, &res.state);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn set_ui_preferences(
+    state: State<'_, AppState>,
+    theme_mode: String,
+    reduced_motion: bool,
+) -> Result<DesktopPolicyOverview, String> {
+    state.set_ui_preferences(theme_mode, reduced_motion)
+}
+
+// ---------------- Diagnostics, Overlay & Benchmark Commands ----------------
 
 #[tauri::command]
 pub fn get_diagnostics(state: State<'_, AppState>) -> ProcessDiagnostics {

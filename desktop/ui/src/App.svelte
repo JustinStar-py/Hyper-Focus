@@ -1,93 +1,265 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { backend } from './api';
-  import Icon, { type IconName } from './components/Icon.svelte';
+  import Icon from './components/Icon.svelte';
+  import PlanEditor from './components/PlanEditor.svelte';
   import type {
     BenchmarkReport,
+    DesktopPolicyOverview,
     DiagnosticEntry,
     ExportFormat,
     OverlayExperimentResult,
+    PendingChange,
+    Plan,
     ProcessDiagnostics,
+    ProtectionSettings,
+    ThemeMode,
   } from './contracts/types';
   import {
     benchmarkStateLabel,
+    computeWindowSpanMinutes,
     dismissReasonLabel,
     foregroundKindLabel,
+    formatCountdown,
     formatCount,
+    formatDaysSummary,
+    formatDurationPersian,
     formatMb,
     formatMs,
     formatPercent,
     formatSignedCount,
     formatSignedMb,
+    formatTehranClock,
+    formatTehranDayAndClock,
     formatUptime,
+    planStateLabel,
+    planTypeLabel,
     targetStatusLabel,
     toPersianDigits,
   } from './lib/format';
 
-  type SectionId = 'status' | 'performance' | 'experiments' | 'reports';
+  type SectionId = 'overview' | 'plans' | 'timer' | 'settings' | 'performance' | 'reports';
 
-  const navItems: Array<{ id: SectionId; label: string; icon: IconName }> = [
-    { id: 'status', label: 'وضعیت برنامه', icon: 'status' },
-    { id: 'performance', label: 'عملکرد و منابع', icon: 'performance' },
-    { id: 'experiments', label: 'آزمایش‌های بومی', icon: 'experiments' },
-    { id: 'reports', label: 'گزارش‌ها و عیب‌یابی', icon: 'reports' },
-  ];
-
-  let activeSection = $state<SectionId>('status');
+  let activeSection = $state<SectionId>('overview');
+  let policy = $state<DesktopPolicyOverview | null>(null);
   let diag = $state<ProcessDiagnostics | null>(null);
   let benchmark = $state<BenchmarkReport | null>(null);
   let logs = $state<DiagnosticEntry[]>([]);
   let lastOverlay = $state<OverlayExperimentResult | null>(null);
 
   let loading = $state(true);
-  let busyRefresh = $state(false);
+  let busyPolicy = $state(false);
   let busyOverlay = $state(false);
   let busyForeground = $state(false);
   let busyProbe = $state(false);
-  let busyBenchmark = $state(false);
   let busyExport = $state<ExportFormat | null>(null);
+  let benchmarkCycles = $state(50);
+  let livePolling = $state(false);
   let copiedFeedback = $state(false);
 
-  let selectedCycles = $state<number>(50);
-  let livePolling = $state(false);
-  let statusNotice = $state<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(
-    null,
-  );
-  let previewOverlayOpen = $state(false);
-  let previewOverlaySeconds = $state(5);
+  // Plan editor state
+  let editorOpen = $state(false);
+  let editingPlan = $state<Plan | null>(null);
 
+  // One-shot timer form state
+  let timerMinutes = $state(25);
+  const TIMER_PRESETS = [15, 25, 45, 60, 90];
+
+  // Settings form draft synced from policy
+  let draftLockStart = $state('23:00');
+  let draftLockEnd = $state('05:00');
+  let draftMuteMessages = $state(false);
+
+  // Smooth local clock tick for active timer / pending countdown display
+  let nowTickMs = $state(Date.now());
+  let policySyncedAtMs = $state(Date.now());
+
+  // Browser-preview only overlay demonstration modal
+  let previewOverlayOpen = $state(false);
+  let previewOverlayCountdown = $state(5);
   let previewOverlayTimer: ReturnType<typeof setInterval> | null = null;
+
+  let notice = $state<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   let liveInterval: ReturnType<typeof setInterval> | null = null;
 
   function showNotice(tone: 'info' | 'success' | 'warn' | 'error', text: string) {
-    statusNotice = { tone, text };
+    notice = { tone, text };
   }
 
+  function applyPolicyState(next: DesktopPolicyOverview) {
+    policy = next;
+    policySyncedAtMs = Date.now();
+    draftLockStart = next.settings.lockHoursStart;
+    draftLockEnd = next.settings.lockHoursEnd;
+    draftMuteMessages = next.settings.muteMessages;
+  }
+
+  $effect(() => {
+    if (typeof document === 'undefined' || !policy) return;
+    document.documentElement.dataset.theme = policy.ui.themeMode;
+    document.documentElement.dataset.reducedMotion = policy.ui.reducedMotion ? 'true' : 'false';
+  });
+
   async function refreshAll(silent = false) {
-    if (!silent) busyRefresh = true;
     try {
-      const [d, b, l] = await Promise.all([
+      const [p, d, b, l] = await Promise.all([
+        backend.getPolicyState(),
         backend.getDiagnostics(),
         backend.getBenchmarkReport(),
         backend.getDiagnosticLogs(),
       ]);
+      applyPolicyState(p);
       diag = d;
       benchmark = b;
       logs = l;
     } catch (err) {
-      showNotice('error', `دریافت داده‌های وضعیت ناموفق بود: ${String(err)}`);
+      if (!silent) showNotice('error', `خطا در خواندن وضعیت برنامه: ${String(err)}`);
     } finally {
       loading = false;
-      busyRefresh = false;
     }
   }
+
+  async function handleToggleMaster(nextEnabled: boolean) {
+    if (!policy) return;
+    busyPolicy = true;
+    try {
+      const prev: ProtectionSettings = { ...policy.settings };
+      const next: ProtectionSettings = { ...prev, masterEnabled: nextEnabled };
+      const res = await backend.updateSettings(next, prev);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      showNotice(res.outcome === 'APPLIED' ? 'success' : 'warn', res.messageFa);
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleSaveSettings(e: SubmitEvent) {
+    e.preventDefault();
+    if (!policy) return;
+    busyPolicy = true;
+    try {
+      const prev: ProtectionSettings = { ...policy.settings };
+      const next: ProtectionSettings = {
+        ...prev,
+        lockHoursStart: draftLockStart,
+        lockHoursEnd: draftLockEnd,
+        muteMessages: draftMuteMessages,
+      };
+      const res = await backend.updateSettings(next, prev);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      showNotice(res.outcome === 'APPLIED' ? 'success' : 'warn', res.messageFa);
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleSavePlan(plan: Plan, original: Plan | null) {
+    busyPolicy = true;
+    try {
+      const res = await backend.savePlan(plan, original);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      editorOpen = false;
+      editingPlan = null;
+      showNotice(res.outcome === 'APPLIED' ? 'success' : 'warn', res.messageFa);
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleTogglePlanEnabled(plan: Plan) {
+    busyPolicy = true;
+    try {
+      const updated: Plan = { ...plan, enabled: !plan.enabled };
+      const res = await backend.savePlan(updated, plan);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      showNotice(res.outcome === 'APPLIED' ? 'success' : 'warn', res.messageFa);
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleDeletePlan(plan: Plan) {
+    busyPolicy = true;
+    try {
+      const res = await backend.deletePlan(plan);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      showNotice(res.outcome === 'APPLIED' ? 'success' : 'warn', res.messageFa);
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleCancelPending(id: string) {
+    busyPolicy = true;
+    try {
+      const res = await backend.cancelPendingChange(id);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      showNotice('success', res.messageFa);
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleStartTimer() {
+    busyPolicy = true;
+    try {
+      const mins = Math.round(Number(timerMinutes));
+      const res = await backend.startOneShotTimer(mins);
+      applyPolicyState(res.state);
+      logs = await backend.getDiagnosticLogs();
+      showNotice('success', res.messageFa);
+    } catch (err) {
+      showNotice('error', String(err instanceof Error ? err.message : err));
+    } finally {
+      busyPolicy = false;
+    }
+  }
+
+  async function handleUiPreferences(themeMode: ThemeMode, reducedMotion: boolean) {
+    try {
+      const updated = await backend.setUiPreferences(themeMode, reducedMotion);
+      applyPolicyState(updated);
+    } catch (err) {
+      showNotice('error', `ذخیره ترجیحات ظاهری ناموفق بود: ${String(err)}`);
+    }
+  }
+
+  function openNewPlanEditor() {
+    editingPlan = null;
+    editorOpen = true;
+    activeSection = 'plans';
+  }
+
+  function openEditPlanEditor(plan: Plan) {
+    editingPlan = plan;
+    editorOpen = true;
+    activeSection = 'plans';
+  }
+
+  // ---------------- Diagnostics & Win32 PoC Handlers ----------------
 
   async function handleMemoryProbe() {
     busyProbe = true;
     try {
       diag = await backend.runMemoryProbe();
       logs = await backend.getDiagnosticLogs();
-      showNotice('success', 'نمونه‌برداری لحظه‌ای حافظه و منابع با موفقیت ثبت شد.');
+      showNotice('success', 'نمونه‌برداری حافظه و وضعیت پردازش‌های WebView2 ثبت شد.');
     } catch (err) {
       showNotice('error', `خطا در نمونه‌برداری حافظه: ${String(err)}`);
     } finally {
@@ -98,85 +270,76 @@
   async function handleToggleForeground() {
     if (!diag) return;
     busyForeground = true;
-    const target = !diag.foregroundMonitoringEnabled;
     try {
-      const active = await backend.setForegroundMonitoring(target);
-      diag = {
-        ...diag,
-        foregroundMonitoringEnabled: active,
-        currentForeground: active ? diag.currentForeground : null,
-      };
-      logs = await backend.getDiagnosticLogs();
+      const next = !diag.foregroundMonitoringEnabled;
+      await backend.setForegroundMonitoring(next);
+      await refreshAll(true);
       showNotice(
         'info',
-        active
-          ? 'شناسایی رویدادمحور برنامه فعال روشن شد (بدون خواندن عنوان پنجره یا محتوا).'
-          : 'شناسایی برنامه فعال خاموش شد.',
+        next
+          ? 'پایش رویدادمحور برنامه فعال روشن شد (بدون خواندن عنوان پنجره یا محتوا).'
+          : 'پایش برنامه فعال خاموش شد.',
       );
     } catch (err) {
-      showNotice('error', `تغییر وضعیت شناسایی برنامه فعال ناموفق بود: ${String(err)}`);
+      showNotice('error', `تغییر وضعیت پایش برنامه فعال ناموفق بود: ${String(err)}`);
     } finally {
       busyForeground = false;
     }
   }
 
+  function openPreviewOverlay() {
+    previewOverlayOpen = true;
+    previewOverlayCountdown = 5;
+    if (previewOverlayTimer) clearInterval(previewOverlayTimer);
+    previewOverlayTimer = setInterval(() => {
+      previewOverlayCountdown -= 1;
+      if (previewOverlayCountdown <= 0) closePreviewOverlay();
+    }, 1000);
+  }
+
   function closePreviewOverlay() {
+    previewOverlayOpen = false;
     if (previewOverlayTimer) {
       clearInterval(previewOverlayTimer);
       previewOverlayTimer = null;
     }
-    previewOverlayOpen = false;
   }
 
   async function handleTriggerOverlay() {
     busyOverlay = true;
     try {
-      if (backend.isPreviewMock) {
-        previewOverlaySeconds = 5;
-        previewOverlayOpen = true;
-        if (previewOverlayTimer) clearInterval(previewOverlayTimer);
-        previewOverlayTimer = setInterval(() => {
-          previewOverlaySeconds -= 1;
-          if (previewOverlaySeconds <= 0) {
-            closePreviewOverlay();
-          }
-        }, 1000);
-      }
+      if (backend.isPreviewMock) openPreviewOverlay();
       const res = await backend.triggerFocusOverlay();
       lastOverlay = res;
       await refreshAll(true);
       showNotice(
         'success',
-        `آزمایش صفحه تمرکز روی ${toPersianDigits(res.monitorCount)} مانیتور ثبت شد (${formatMs(res.firstPaintMs)}).`,
+        `صفحه تمرکز بومی روی ${toPersianDigits(res.monitorCount)} مانیتور اجرا شد (${formatMs(res.firstPaintMs)}).`,
       );
     } catch (err) {
-      showNotice('error', `اجرای صفحه تمرکز ناموفق بود: ${String(err)}`);
+      showNotice('error', `اجرای صفحه تمرکز بومی ناموفق بود: ${String(err)}`);
     } finally {
       busyOverlay = false;
     }
   }
 
   async function handleStartBenchmark() {
-    busyBenchmark = true;
     try {
-      benchmark = await backend.startBenchmark(selectedCycles);
-      logs = await backend.getDiagnosticLogs();
+      benchmark = await backend.startBenchmark(benchmarkCycles);
+      livePolling = true;
       showNotice(
         'info',
-        `آزمایش ${toPersianDigits(selectedCycles)} مرحله‌ای آغاز شد. برای لغو حین اجرا می‌توانید از منوی سینی سیستم نیز استفاده کنید.`,
+        `آزمایش ${toPersianDigits(benchmarkCycles)} مرحله‌ای باز و بسته شدن داشبورد آغاز شد.`,
       );
     } catch (err) {
       showNotice('error', `شروع آزمایش چرخه‌ای ناموفق بود: ${String(err)}`);
-    } finally {
-      busyBenchmark = false;
     }
   }
 
   async function handleCancelBenchmark() {
     try {
       benchmark = await backend.cancelBenchmark();
-      logs = await backend.getDiagnosticLogs();
-      showNotice('warn', 'درخواست لغو آزمایش چرخه‌ای ثبت شد.');
+      showNotice('warn', 'درخواست لغو آزمایش ثبت شد.');
     } catch (err) {
       showNotice('error', `لغو آزمایش ناموفق بود: ${String(err)}`);
     }
@@ -205,9 +368,7 @@
   async function handleCopyDiagnostics() {
     try {
       const text = await backend.buildClipboardSummary();
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
       copiedFeedback = true;
       showNotice('success', 'اطلاعات عیب‌یابی (بدون اطلاعات حساس) در کلیپ‌بورد کپی شد.');
       setTimeout(() => {
@@ -219,9 +380,7 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && previewOverlayOpen) {
-      closePreviewOverlay();
-    }
+    if (event.key === 'Escape' && previewOverlayOpen) closePreviewOverlay();
   }
 
   $effect(() => {
@@ -242,16 +401,37 @@
     };
   });
 
+  // Live 1-second visual ticker ONLY while a countdown is active on screen.
+  $effect(() => {
+    const needsTick =
+      Boolean(policy?.snapshot.timerActive) || Boolean(policy && policy.snapshot.pending.length > 0);
+    if (!needsTick) return;
+    nowTickMs = Date.now();
+    const id = setInterval(() => {
+      nowTickMs = Date.now();
+      if (policy?.snapshot.timerActive) {
+        const elapsedSinceSync = nowTickMs - policySyncedAtMs;
+        if (elapsedSinceSync >= policy.snapshot.timerRemainingMs + 500) {
+          void backend.reconcilePolicy().then(applyPolicyState);
+        }
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  });
+
   onMount(() => {
     void refreshAll();
-
     const unlisteners: Array<() => void> = [];
 
     void backend
+      .onPolicyUpdated((state) => {
+        applyPolicyState(state);
+      })
+      .then((fn) => unlisteners.push(fn));
+
+    void backend
       .onForegroundChanged((info) => {
-        if (diag) {
-          diag = { ...diag, currentForeground: info };
-        }
+        if (diag) diag = { ...diag, currentForeground: info };
       })
       .then((fn) => unlisteners.push(fn));
 
@@ -271,13 +451,16 @@
 
     void backend
       .onFocusSection((section) => {
+        const mapped = section === 'status' ? 'overview' : section;
         if (
-          section === 'status' ||
-          section === 'performance' ||
-          section === 'experiments' ||
-          section === 'reports'
+          mapped === 'overview' ||
+          mapped === 'plans' ||
+          mapped === 'timer' ||
+          mapped === 'settings' ||
+          mapped === 'performance' ||
+          mapped === 'reports'
         ) {
-          activeSection = section;
+          activeSection = mapped;
         }
       })
       .then((fn) => unlisteners.push(fn));
@@ -289,75 +472,131 @@
     };
   });
 
+  let liveTimerRemainingMs = $derived.by(() => {
+    if (!policy?.snapshot.timerActive) return 0;
+    const elapsed = Math.max(0, nowTickMs - policySyncedAtMs);
+    return Math.max(0, policy.snapshot.timerRemainingMs - elapsed);
+  });
+
+  let timerProgressPct = $derived.by(() => {
+    if (!policy || !policy.snapshot.timerActive || policy.timerDurationMs <= 0) return 0;
+    const done = policy.timerDurationMs - liveTimerRemainingMs;
+    return Math.max(0, Math.min(100, Math.round((done / policy.timerDurationMs) * 100)));
+  });
+
+  function pendingRemainingMs(item: PendingChange): number {
+    return Math.max(0, item.deadline.dueWall - nowTickMs);
+  }
+
+  function pendingDescription(item: PendingChange): string {
+    if (item.kind === 'plan') {
+      if (item.target === null) return `حذف طرح «${item.base.name}»`;
+      if (item.base.enabled && !item.target.enabled) return `خاموش کردن طرح «${item.base.name}»`;
+      return `کاهش سخت‌گیری طرح «${item.base.name}»`;
+    }
+    if (item.base.masterEnabled && !item.target.masterEnabled) {
+      return 'خاموش کردن محافظت اصلی';
+    }
+    return 'کاهش سخت‌گیری تنظیمات محافظت';
+  }
+
   let benchmarkRunning = $derived(benchmark?.state === 'running');
   let benchmarkProgressPct = $derived(
     benchmark && benchmark.plannedCycles > 0
       ? Math.min(100, Math.round((benchmark.completedCycles / benchmark.plannedCycles) * 100))
       : 0,
   );
-  let hostWsBytes = $derived(diag?.hostMemory.privateWorkingSetBytes ?? 0);
-  let wv2WsBytes = $derived(diag?.webview2Memory.privateWorkingSetBytes ?? 0);
-  let totalWsBytes = $derived(Math.max(1, hostWsBytes + wv2WsBytes));
-  let hostSharePct = $derived(Math.round((hostWsBytes / totalWsBytes) * 100));
+  let hostSharePct = $derived.by(() => {
+    const h = diag?.hostMemory.privateWorkingSetBytes ?? 0;
+    const w = diag?.webview2Memory.privateWorkingSetBytes ?? 0;
+    if (h + w <= 0) return 100;
+    return Math.round((h / (h + w)) * 100);
+  });
+
+  let draftLockSpan = $derived(computeWindowSpanMinutes(draftLockStart, draftLockEnd));
+
+  const NAV_ITEMS: Array<{ id: SectionId; label: string; icon: import('./components/Icon.svelte').IconName }> = [
+    { id: 'overview', label: 'نمای کلی', icon: 'status' },
+    { id: 'plans', label: 'طرح‌های تمرکز', icon: 'plans' },
+    { id: 'timer', label: 'تایمر تمرکز', icon: 'timer' },
+    { id: 'settings', label: 'تنظیمات و ایمنی', icon: 'settings' },
+    { id: 'performance', label: 'عملکرد و آزمایش‌ها', icon: 'performance' },
+    { id: 'reports', label: 'گزارش‌ها و عیب‌یابی', icon: 'reports' },
+  ];
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="shell" dir="rtl">
+<div class="shell">
   <aside class="sidebar" aria-label="ناوبری اصلی">
     <div class="brand">
-      <div class="brand-badge">
+      <div class="brand-icon-wrap">
         <img
           src="./assets/pixel_moon.png"
           alt="نشان هایپرفوکوس"
-          width="36"
-          height="36"
           class="pixel-art"
+          width="32"
+          height="32"
         />
       </div>
       <div class="brand-text">
         <h1>هایپرفوکوس</h1>
-        <p class="version-tag">نسخه آزمایشی ۰.۰.۲</p>
+        <span class="version-tag">نسخه ۰.۱.۰</span>
       </div>
     </div>
 
     <nav class="nav-list">
-      {#each navItems as item}
+      {#each NAV_ITEMS as item (item.id)}
         <button
           type="button"
           class="nav-item"
           class:active={activeSection === item.id}
-          aria-current={activeSection === item.id ? 'page' : undefined}
           onclick={() => (activeSection = item.id)}
         >
           <Icon name={item.icon} size={17} />
           <span>{item.label}</span>
+          {#if item.id === 'plans' && policy && policy.plans.length > 0}
+            <span class="nav-pill tabular">{toPersianDigits(policy.plans.length)}</span>
+          {:else if item.id === 'timer' && policy?.snapshot.timerActive}
+            <span class="nav-pill pill-active tabular">فعال</span>
+          {/if}
         </button>
       {/each}
     </nav>
 
     <div class="sidebar-footer">
-      <div class="engine-pill" class:demo={diag?.isPreviewMock}>
-        <span class="dot"></span>
-        <span>{diag?.isPreviewMock ? 'پیش‌نمایش مرورگر' : 'موتور بومی فعال'}</span>
-      </div>
-
-      {#if diag}
-        <dl class="mini-facts tabular">
-          <div>
-            <dt>شناسه پردازش</dt>
-            <dd>{diag.pid > 0 ? toPersianDigits(diag.pid) : 'نمایشی'}</dd>
-          </div>
-          <div>
-            <dt>مدت اجرا</dt>
-            <dd>{formatUptime(diag.uptimeMs)}</dd>
-          </div>
-          <div>
-            <dt>پردازش WebView2</dt>
-            <dd>{formatCount(diag.webview2ProcessCount)}</dd>
-          </div>
-        </dl>
+      {#if backend.isPreviewMock}
+        <div class="mode-badge mode-preview">
+          <span class="dot dot-warn"></span>
+          <span>پیش‌نمایش مرورگر</span>
+        </div>
+      {:else}
+        <div class="mode-badge mode-native">
+          <span class="dot dot-ok"></span>
+          <span>موتور بومی Rust فعال</span>
+        </div>
       {/if}
+
+      <div class="mini-meta tabular">
+        <div>
+          <span>محافظت</span>
+          <strong>
+            {policy?.snapshot.timerActive
+              ? 'تایمر فعال'
+              : policy?.settings.masterEnabled
+                ? 'روشن'
+                : 'خاموش'}
+          </strong>
+        </div>
+        <div>
+          <span>طرح‌ها</span>
+          <strong>{policy ? toPersianDigits(policy.plans.length) : '—'}</strong>
+        </div>
+        <div>
+          <span>پردازش WebView2</span>
+          <strong>{diag ? formatCount(diag.webview2ProcessCount) : '—'}</strong>
+        </div>
+      </div>
     </div>
   </aside>
 
@@ -365,141 +604,247 @@
     <header class="topbar">
       <div>
         <h2>
-          {#if activeSection === 'status'}
-            وضعیت برنامه و چرخه حیات
+          {#if activeSection === 'overview'}
+            نمای کلی محافظت و زمان‌بندی
+          {:else if activeSection === 'plans'}
+            طرح‌های تمرکز هفتگی
+          {:else if activeSection === 'timer'}
+            تایمر تمرکز یک‌باره
+          {:else if activeSection === 'settings'}
+            تنظیمات محافظت، ظاهر و ایمنی
           {:else if activeSection === 'performance'}
-            مصرف منابع و ارزیابی اهداف مهندسی
-          {:else if activeSection === 'experiments'}
-            آزمایش‌های بومی ویندوز و پایداری حافظه
+            عملکرد سیستم و آزمایش‌های بومی
           {:else}
-            نتایج، گزارش‌ها و عیب‌یابی
+            گزارش‌ها و عیب‌یابی
           {/if}
         </h2>
         <p class="subtitle">
-          پایش معماری ترکیبی Rust + Tauri v2 (رهایی کامل WebView2 هنگام بستن پنجره و صفحه تمرکز بومی Win32)
+          موتور مشترک اندروید و ویندوز (ساعت ایران <bdi dir="ltr">Asia/Tehran</bdi> · ذخیره‌سازی
+          اتمیک <bdi dir="ltr">CRC32</bdi> · رهایی <bdi dir="ltr">WebView2</bdi> در حالت
+          <bdi dir="ltr">Tray</bdi>)
         </p>
       </div>
 
       <div class="topbar-actions">
-        <label class="toggle-chip">
-          <input type="checkbox" bind:checked={livePolling} />
-          <span>به‌روزرسانی ۲ ثانیه‌ای</span>
-        </label>
-        <button
-          type="button"
-          class="btn btn-secondary"
-          disabled={busyRefresh}
-          onclick={() => refreshAll()}
-        >
-          <Icon name="refresh" size={16} />
-          <span>{busyRefresh ? 'در حال خواندن...' : 'به‌روزرسانی'}</span>
+        {#if policy}
+          <button
+            type="button"
+            class="btn btn-ghost"
+            title={policy.ui.themeMode === 'dark' ? 'تغییر به تم روشن' : 'تغییر به تم تاریک'}
+            onclick={() =>
+              handleUiPreferences(
+                policy?.ui.themeMode === 'dark' ? 'light' : 'dark',
+                policy?.ui.reducedMotion ?? false,
+              )}
+          >
+            <Icon name={policy.ui.themeMode === 'dark' ? 'sun' : 'moon'} size={15} />
+            <span>{policy.ui.themeMode === 'dark' ? 'تم روشن' : 'تم تاریک'}</span>
+          </button>
+        {/if}
+        <button type="button" class="btn btn-secondary" onclick={() => refreshAll()}>
+          <Icon name="refresh" size={15} />
+          <span>به‌روزرسانی</span>
         </button>
       </div>
     </header>
 
-    {#if diag?.isPreviewMock}
+    {#if backend.isPreviewMock}
       <div class="banner banner-warn" role="status">
         <Icon name="warn" size={18} />
         <div>
           <strong>حالت پیش‌نمایش مرورگر (داده‌های نمایشی)</strong>
           <p>
-            این نسخه صرفاً برای بررسی رابط کاربری فارسی در مرورگر است. مقادیر حافظه، پردازنده و
-            آزمایش‌ها شبیه‌سازی شده‌اند و هیچ هدفی تا زمان اجرای باینری واقعی در ویندوز «تأییدشده»
-            محسوب نمی‌شود.
+            مدیریت طرح‌ها، تایمر و تم برای بررسی رابط کاربری در مرورگر شبیه‌سازی شده‌اند. ذخیره‌سازی
+            دیسک، زمان‌بند بومی و آمار حافظه در نسخه واقعی ویندوز اجرا می‌شوند.
           </p>
         </div>
       </div>
     {/if}
 
-    {#if statusNotice}
-      <div
-        class="banner"
-        class:banner-info={statusNotice.tone === 'info'}
-        class:banner-success={statusNotice.tone === 'success'}
-        class:banner-warn={statusNotice.tone === 'warn'}
-        class:banner-error={statusNotice.tone === 'error'}
-        role="status"
-      >
-        <Icon
-          name={statusNotice.tone === 'success'
-            ? 'check'
-            : statusNotice.tone === 'error' || statusNotice.tone === 'warn'
-              ? 'warn'
-              : 'shield'}
-          size={17}
-        />
-        <span>{statusNotice.text}</span>
+    {#if policy?.snapshot.clockSuspect}
+      <div class="banner banner-danger" role="alert">
+        <Icon name="warn" size={18} />
+        <div>
+          <strong>ناهماهنگی ساعت سیستم شناسایی شد</strong>
+          <p>
+            به دلیل تغییر ناگهانی ساعت سیستم، تغییرات کاهشی به‌صورت ایمن قفل شده‌اند و پس از ۱ ساعت
+            پایداری ساعت به‌طور خودکار آزاد می‌شوند.
+          </p>
+        </div>
+      </div>
+    {/if}
+
+    {#if policy?.loadProblem}
+      <div class="banner banner-warn" role="status">
+        <Icon name="shield" size={18} />
+        <div>
+          <strong>گزارش بازیابی ذخیره‌سازی</strong>
+          <p>{policy.loadProblem}</p>
+        </div>
+      </div>
+    {/if}
+
+    {#if notice}
+      <div class={`toast toast-${notice.tone}`} role="status">
+        <Icon name={notice.tone === 'error' || notice.tone === 'warn' ? 'warn' : 'check'} size={16} />
+        <span>{notice.text}</span>
         <button
           type="button"
-          class="banner-close"
-          aria-label="بستن اعلان"
-          onclick={() => (statusNotice = null)}
+          class="toast-close"
+          aria-label="بستن پیام"
+          onclick={() => (notice = null)}
         >
           ×
         </button>
       </div>
     {/if}
 
-    {#if loading || !diag}
-      <section class="panel">
-        <p class="muted">در حال دریافت وضعیت اولیه موتور برنامه...</p>
+    {#if loading || !policy || !diag}
+      <section class="panel loading-box">در حال خواندن وضعیت موتور هایپرفوکوس...</section>
+    {:else if activeSection === 'overview'}
+      <section class="hero-strip">
+        <div class="hero-main">
+          <div class="art-frame">
+            <img
+              src={policy.snapshot.timerActive
+                ? './assets/pixel_timer.png'
+                : policy.settings.masterEnabled
+                  ? './assets/pixel_lock.png'
+                  : './assets/pixel_moon.png'}
+              alt="وضعیت محافظت"
+              class="pixel-art"
+              width="48"
+              height="48"
+            />
+          </div>
+          <div>
+            <div class="hero-title-row">
+              <h3>
+                {#if policy.snapshot.timerActive}
+                  تایمر تمرکز یک‌باره فعال است
+                {:else if policy.snapshot.activePlans.length > 0}
+                  {toPersianDigits(policy.snapshot.activePlans.length)} طرح تمرکز در حال اجراست
+                {:else if policy.snapshot.guardActive || policy.snapshot.lockHoursGuardActive}
+                  در دوره گارد پیش از شروع تمرکز
+                {:else if policy.settings.masterEnabled}
+                  محافظت زمان‌بندی‌شده آماده است
+                {:else}
+                  محافظت زمان‌بندی‌شده خاموش است
+                {/if}
+              </h3>
+              <span
+                class="badge"
+                class:badge-ok={policy.settings.masterEnabled || policy.snapshot.timerActive}
+                class:badge-muted={!policy.settings.masterEnabled && !policy.snapshot.timerActive}
+              >
+                {policy.snapshot.strictEnabled ? 'حالت سخت‌گیر فعال' : 'حالت عادی'}
+              </span>
+            </div>
+            <p class="muted">
+              {#if policy.snapshot.timerActive}
+                زمان باقی‌مانده:
+                <strong class="tabular">{formatCountdown(liveTimerRemainingMs)}</strong>
+              {:else if policy.snapshot.nextPlanStartEpochMs}
+                برنامه بعدی:
+                <strong>{policy.snapshot.nextPlanName}</strong> ·
+                {formatTehranDayAndClock(policy.snapshot.nextPlanStartEpochMs)}
+              {:else}
+                برای شروع، محافظت اصلی را روشن کنید و یک طرح هفتگی بسازید یا تایمر فوری بزنید.
+              {/if}
+            </p>
+          </div>
+        </div>
+
+        <div class="hero-controls">
+          <button
+            type="button"
+            class="btn"
+            class:btn-primary={!policy.settings.masterEnabled}
+            class:btn-secondary={policy.settings.masterEnabled}
+            disabled={busyPolicy || Boolean(policy.snapshot.settingsLockReasonFa)}
+            onclick={() => handleToggleMaster(!policy?.settings.masterEnabled)}
+          >
+            <Icon name="shield" size={16} />
+            <span>
+              {policy.settings.masterEnabled ? 'درخواست خاموش کردن محافظت' : 'روشن کردن محافظت اصلی'}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            onclick={() => (activeSection = 'timer')}
+          >
+            <Icon name="timer" size={16} />
+            <span>تایمر فوری</span>
+          </button>
+          <button type="button" class="btn btn-secondary" onclick={openNewPlanEditor}>
+            <Icon name="plus" size={16} />
+            <span>طرح جدید</span>
+          </button>
+        </div>
       </section>
-    {:else if activeSection === 'status'}
+
       <section class="status-grid">
         <article class="panel panel-elevated">
           <div class="panel-head">
-            <h3>وضعیت موتور برنامه</h3>
-            <span class="badge badge-success">
-              {diag.launchedInBackground ? 'شروع در پس‌زمینه' : 'شروع با داشبورد'}
-            </span>
+            <h3>وضعیت موتور و زمان‌بندی</h3>
+            <span class="badge badge-accent">رویدادمحور · ۰٪ CPU بیکار</span>
           </div>
           <dl class="kv-list tabular">
             <div>
-              <dt>بستر اجرا</dt>
-              <dd><span dir="ltr">{diag.platform}</span></dd>
+              <dt>مرز زمانی بعدی</dt>
+              <dd>{formatTehranDayAndClock(policy.snapshot.nextBoundaryEpochMs)}</dd>
             </div>
             <div>
-              <dt>شناسه پردازش (PID)</dt>
-              <dd>{diag.pid > 0 ? toPersianDigits(diag.pid) : 'نمایشی (مرورگر)'}</dd>
+              <dt>ساعت‌های قفل روزانه</dt>
+              <dd>
+                {toPersianDigits(policy.settings.lockHoursStart)} تا
+                {toPersianDigits(policy.settings.lockHoursEnd)}
+              </dd>
             </div>
             <div>
-              <dt>مدت زمان اجرا</dt>
-              <dd>{formatUptime(diag.uptimeMs)}</dd>
+              <dt>تعداد طرح‌های فعال</dt>
+              <dd>
+                {toPersianDigits(policy.plans.filter((p) => p.enabled).length)} از
+                {toPersianDigits(policy.plans.length)} طرح
+              </dd>
             </div>
             <div>
-              <dt>حالت سینی سیستم</dt>
-              <dd>بستن پنجره، WebView2 را آزاد می‌کند و موتور Rust فعال می‌ماند</dd>
+              <dt>درخواست‌های در صف ۶ ساعته</dt>
+              <dd>{toPersianDigits(policy.snapshot.pending.length)}</dd>
+            </div>
+            <div>
+              <dt>سلامت ساعت سیستم</dt>
+              <dd>{policy.snapshot.clockSuspect ? 'مشکوک (قفل ایمن)' : 'هماهنگ و سالم'}</dd>
             </div>
           </dl>
         </article>
 
         <article class="panel">
           <div class="panel-head">
-            <h3>وضعیت رابط گرافیکی (WebView2)</h3>
-            <span class="badge badge-accent">
-              {diag.dashboardOpen ? 'داشبورد باز' : 'داشبورد بسته'}
-            </span>
+            <h3>ذخیره‌سازی محلی و منابع میزبان</h3>
+            <span class="badge badge-ok">آفلاین · CRC32</span>
           </div>
           <dl class="kv-list tabular">
             <div>
-              <dt>دفعات باز / بسته شدن</dt>
-              <dd>
-                {toPersianDigits(diag.dashboardOpenCount)} باز · {toPersianDigits(
-                  diag.dashboardCloseCount,
-                )} بسته
-              </dd>
+              <dt>مسیر امن داده محلی</dt>
+              <dd><code class="ltr-inline" dir="ltr">{policy.storageDirLabel}</code></dd>
             </div>
             <div>
-              <dt>زمان آخرین ساخت داشبورد</dt>
-              <dd>{formatMs(diag.lastDashboardCreationMs)}</dd>
+              <dt>حافظه پروسه میزبان Rust</dt>
+              <dd>{formatMb(diag.hostMemory.privateWorkingSetBytes)}</dd>
             </div>
             <div>
-              <dt>آخرین زمان خروج WebView2</dt>
-              <dd>{formatMs(diag.webview2LastShutdownMs)}</dd>
+              <dt>حافظه پردازش‌های WebView2</dt>
+              <dd>{formatMb(diag.webview2Memory.privateWorkingSetBytes)}</dd>
             </div>
             <div>
-              <dt>پردازش‌های WebView2 این برنامه</dt>
-              <dd>{formatCount(diag.webview2ProcessCount)}</dd>
+              <dt>مصرف CPU بیکار در حالت Tray</dt>
+              <dd>{formatPercent(diag.idleTrayCpuPercent)}</dd>
+            </div>
+            <div>
+              <dt>مدت اجرای موتور پس‌زمینه</dt>
+              <dd>{formatUptime(diag.uptimeMs)}</dd>
             </div>
           </dl>
         </article>
@@ -507,33 +852,8 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h3>تفکیک لحظه‌ای حافظه: میزبان Rust در برابر WebView2</h3>
-          <span class="muted tabular">
-            میزبان: {formatMb(diag.hostMemory.privateWorkingSetBytes)} · WebView2: {formatMb(
-              diag.webview2Memory.privateWorkingSetBytes,
-            )}
-          </span>
-        </div>
-        <div class="split-bar" aria-label="نسبت حافظه میزبان به WebView2">
-          <div class="split-host" style:width={`${Math.max(4, hostSharePct)}%`}></div>
-          <div
-            class="split-wv2"
-            style:width={`${Math.max(0, 100 - Math.max(4, hostSharePct))}%`}
-          ></div>
-        </div>
-        <div class="split-legend">
-          <span><i class="swatch swatch-host"></i>پروسه میزبان Rust (بخش ماندگار در Tray)</span>
-          <span>
-            <i class="swatch swatch-wv2"></i>پردازش‌های WebView2 (بخش موقت؛ آزادشده پس از بستن
-            داشبورد)
-          </span>
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h3>دسترسی سریع به آزمایش‌ها</h3>
-          <span class="muted">تمام آزمایش‌ها داوطلبانه و با کنترل کامل کاربر اجرا می‌شوند</span>
+          <h3>صفحه تمرکز بومی Win32 (داوطلبانه)</h3>
+          <span class="muted">مستقل از WebView2 · خروج فوری با Esc یا Alt+F4</span>
         </div>
         <div class="action-row">
           <button
@@ -543,39 +863,386 @@
             onclick={handleTriggerOverlay}
           >
             <Icon name="overlay" size={16} />
-            <span>{busyOverlay ? 'در حال نمایش...' : 'آزمایش صفحه تمرکز'}</span>
+            <span>{busyOverlay ? 'در حال نمایش...' : 'آزمایش صفحه تمرکز بومی'}</span>
           </button>
           <button
             type="button"
             class="btn btn-secondary"
-            disabled={busyForeground}
-            onclick={handleToggleForeground}
+            onclick={() => (activeSection = 'performance')}
           >
-            <Icon name="eye" size={16} />
-            <span>
-              {diag.foregroundMonitoringEnabled
-                ? 'توقف شناسایی برنامه فعال'
-                : 'آزمایش شناسایی برنامه فعال'}
-            </span>
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            disabled={busyProbe}
-            onclick={handleMemoryProbe}
-          >
-            <Icon name="memory" size={16} />
-            <span>آزمایش مصرف حافظه</span>
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            onclick={() => (activeSection = 'experiments')}
-          >
-            <Icon name="benchmark" size={16} />
-            <span>اجرای آزمایش ۵۰ مرحله‌ای</span>
+            <Icon name="performance" size={16} />
+            <span>مشاهده معیارهای عملکرد و بنچمارک</span>
           </button>
         </div>
+      </section>
+    {:else if activeSection === 'plans'}
+      <section class="section-bar">
+        <div>
+          <p class="muted">
+            طرح‌های هفتگی با پشتیبانی از عبور از نیمه‌شب، هم‌پوشانی چند طرح، گارد دست‌کم ۳۰ دقیقه
+            برای طرح‌های سخت‌گیر و تأخیر ۶ ساعته در کاهش سخت‌گیری.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={policy.snapshot.timerActive || policy.snapshot.tamperLocked}
+          onclick={openNewPlanEditor}
+        >
+          <Icon name="plus" size={16} />
+          <span>ساخت طرح جدید</span>
+        </button>
+      </section>
+
+      {#if policy.snapshot.pending.length > 0}
+        <section class="panel pending-panel">
+          <div class="panel-head">
+            <h3>درخواست‌های در انتظار (تأخیر ۶ ساعته)</h3>
+            <span class="badge badge-warn">
+              {toPersianDigits(policy.snapshot.pending.length)} مورد در صف
+            </span>
+          </div>
+          <div class="pending-list">
+            {#each policy.snapshot.pending as req (req.id)}
+              <div class="pending-item">
+                <div>
+                  <strong>{pendingDescription(req)}</strong>
+                  <p class="muted tabular">
+                    زمان اعمال تقریبی: {formatTehranDayAndClock(req.deadline.dueWall)} · باقی‌مانده:
+                    <strong>{formatCountdown(pendingRemainingMs(req))}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-secondary"
+                  disabled={busyPolicy}
+                  onclick={() => handleCancelPending(req.id)}
+                >
+                  لغو درخواست
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
+
+      {#if editorOpen}
+        <PlanEditor
+          initialPlan={editingPlan}
+          busy={busyPolicy}
+          onSave={handleSavePlan}
+          onCancel={() => {
+            editorOpen = false;
+            editingPlan = null;
+          }}
+        />
+      {/if}
+
+      {#if policy.plans.length === 0}
+        <section class="panel empty-panel">
+          <img
+            src="./assets/pixel_plan.png"
+            alt="طرح تمرکز"
+            class="pixel-art"
+            width="44"
+            height="44"
+          />
+          <h3>هنوز طرحی تعریف نشده است</h3>
+          <p class="muted">
+            یک طرح تمرکز شبانه یا کاری بسازید تا زمان‌بند آفلاین هایپرفوکوس به‌صورت خودکار آن را
+            پیگیری کند.
+          </p>
+          <button type="button" class="btn btn-primary" onclick={openNewPlanEditor}>
+            <Icon name="plus" size={16} />
+            <span>ایجاد نخستین طرح</span>
+          </button>
+        </section>
+      {:else}
+        <section class="plans-list">
+          {#each policy.plans as plan (plan.id)}
+            {@const pState = policy.snapshot.planStates[plan.id] ?? 'OFF'}
+            {@const lockReason = policy.planEditLockReasons[plan.id] ?? null}
+            {@const span = computeWindowSpanMinutes(plan.startTime, plan.endTime)}
+            <article class="panel plan-card">
+              <div class="plan-top">
+                <div class="plan-title-group">
+                  <span
+                    class="badge"
+                    class:badge-ok={pState === 'ACTIVE'}
+                    class:badge-warn={pState === 'GUARD'}
+                    class:badge-accent={pState === 'SCHEDULED'}
+                    class:badge-muted={pState === 'OFF'}
+                  >
+                    {planStateLabel(pState)}
+                  </span>
+                  <h3>{plan.name}</h3>
+                  {#if plan.strict}
+                    <span class="badge badge-warn">
+                      <Icon name="lock" size={12} />
+                      <span>سخت‌گیر · گارد {toPersianDigits(plan.guardMinutes)} د</span>
+                    </span>
+                  {:else}
+                    <span class="badge badge-muted">عادی</span>
+                  {/if}
+                </div>
+
+                <div class="plan-actions">
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    disabled={busyPolicy || Boolean(lockReason)}
+                    onclick={() => handleTogglePlanEnabled(plan)}
+                  >
+                    {plan.enabled ? 'خاموش کردن' : 'روشن کردن'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled={busyPolicy || Boolean(lockReason)}
+                    onclick={() => openEditPlanEditor(plan)}
+                  >
+                    <Icon name="edit" size={14} />
+                    <span>ویرایش</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline"
+                    disabled={busyPolicy || Boolean(lockReason)}
+                    onclick={() => handleDeletePlan(plan)}
+                  >
+                    <Icon name="trash" size={14} />
+                    <span>حذف</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="plan-meta tabular">
+                <span>
+                  <Icon name="clock" size={14} />
+                  {toPersianDigits(plan.startTime)} تا {toPersianDigits(plan.endTime)}
+                  {#if span?.overnight}
+                    (شبانه)
+                  {/if}
+                </span>
+                <span>{formatDaysSummary(plan.days)}</span>
+                <span>{planTypeLabel(plan.type)}</span>
+                {#if plan.packages.length > 0}
+                  <span class="app-summary" dir="ltr">{plan.packages.join(', ')}</span>
+                {/if}
+              </div>
+
+              {#if lockReason}
+                <div class="lock-note">
+                  <Icon name="lock" size={14} />
+                  <span>{lockReason}</span>
+                </div>
+              {/if}
+            </article>
+          {/each}
+        </section>
+      {/if}
+    {:else if activeSection === 'timer'}
+      <section class="panel panel-elevated timer-panel">
+        <div class="timer-header">
+          <div class="art-frame">
+            <img
+              src="./assets/pixel_timer.png"
+              alt="تایمر تمرکز"
+              class="pixel-art"
+              width="44"
+              height="44"
+            />
+          </div>
+          <div>
+            <h3>تایمر تمرکز یک‌باره (ماندگار در برابر بستن و ری‌استارت)</h3>
+            <p class="muted">
+              مبتنی بر ساعت یکنوای <bdi dir="ltr">GetTickCount64</bdi>؛ تغییر دستی ساعت سیستم
+              نمی‌تواند زمان تایمر را کوتاه کند.
+            </p>
+          </div>
+        </div>
+
+        {#if policy.snapshot.timerActive}
+          <div class="timer-active-box">
+            <div class="timer-clock tabular" dir="ltr">
+              {formatCountdown(liveTimerRemainingMs)}
+            </div>
+            <p class="muted">
+              زمان پایان:
+              <strong>
+                {formatTehranClock(policy.snapshot.nowEpochMs + policy.snapshot.timerRemainingMs)}
+              </strong>
+              · ویرایش طرح‌ها و شروع تایمر دوم تا پایان این جلسه قفل است.
+            </p>
+            <div class="progress-track">
+              <div class="progress-fill" style:width={`${timerProgressPct}%`}></div>
+            </div>
+            <div class="action-row">
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={busyOverlay}
+                onclick={handleTriggerOverlay}
+              >
+                <Icon name="overlay" size={16} />
+                <span>نمایش صفحه تمرکز بومی Win32</span>
+              </button>
+            </div>
+          </div>
+        {:else}
+          <div class="timer-setup">
+            <div class="preset-row">
+              {#each TIMER_PRESETS as preset (preset)}
+                <button
+                  type="button"
+                  class="preset-chip tabular"
+                  class:active={timerMinutes === preset}
+                  onclick={() => (timerMinutes = preset)}
+                >
+                  {toPersianDigits(preset)} دقیقه
+                </button>
+              {/each}
+            </div>
+
+            <div class="custom-timer-row">
+              <label class="inline-field">
+                <span>مدت دلخواه (۱ تا ۱۲۰ دقیقه)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  bind:value={timerMinutes}
+                  class="num-input tabular"
+                />
+              </label>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={busyPolicy}
+                onclick={handleStartTimer}
+              >
+                <Icon name="timer" size={16} />
+                <span>شروع تایمر {toPersianDigits(timerMinutes)} دقیقه‌ای</span>
+              </button>
+            </div>
+
+            <p class="footnote">
+              نکته ایمنی نسخه ۰.۱.۰: تایمر یک‌باره پس از شروع تا پایان زمان انتخابی قابل لغو نیست و
+              وضعیت آن در دیسک ذخیره می‌شود؛ در این نسخه هیچ برنامه‌ای به‌اجبار بسته نمی‌شود.
+            </p>
+          </div>
+        {/if}
+      </section>
+    {:else if activeSection === 'settings'}
+      <section class="status-grid">
+        <form class="panel panel-elevated" onsubmit={handleSaveSettings}>
+          <div class="panel-head">
+            <h3>تنظیمات محافظت و ساعت‌های قفل</h3>
+            <span class="badge badge-accent">گارد ۳۰ دقیقه‌ای</span>
+          </div>
+
+          {#if policy.snapshot.settingsLockReasonFa}
+            <div class="lock-note">
+              <Icon name="lock" size={14} />
+              <span>{policy.snapshot.settingsLockReasonFa}</span>
+            </div>
+          {/if}
+
+          <div class="form-row-2">
+            <label class="field-box">
+              <span>شروع ساعت‌های قفل روزانه</span>
+              <input type="time" bind:value={draftLockStart} dir="ltr" required />
+            </label>
+            <label class="field-box">
+              <span>پایان ساعت‌های قفل روزانه</span>
+              <input type="time" bind:value={draftLockEnd} dir="ltr" required />
+            </label>
+          </div>
+
+          {#if draftLockSpan}
+            <p class="muted">
+              طول بازه قفل روزانه: <strong>{formatDurationPersian(draftLockSpan.minutes)}</strong>
+              {#if draftLockSpan.overnight}
+                (عبور از نیمه‌شب)
+              {/if}
+            </p>
+          {/if}
+
+          <label class="toggle-line">
+            <input type="checkbox" bind:checked={draftMuteMessages} />
+            <span>بی‌صدا کردن اعلان‌ها در بازه تمرکز (آماده‌سازی همگام‌سازی اندروید)</span>
+          </label>
+
+          <div class="action-row">
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={busyPolicy || Boolean(policy.snapshot.settingsLockReasonFa)}
+            >
+              <Icon name="check" size={15} />
+              <span>ذخیره تنظیمات محافظت</span>
+            </button>
+          </div>
+        </form>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h3>ظاهر، دسترسی‌پذیری و حریم خصوصی</h3>
+            <span class="badge badge-ok">۱۰۰٪ آفلاین</span>
+          </div>
+
+          <div class="pref-block">
+            <span class="pref-label">پوسته رنگ رابط کاربری</span>
+            <div class="segmented-2">
+              <button
+                type="button"
+                class="seg-opt"
+                class:active={policy.ui.themeMode === 'dark'}
+                onclick={() => handleUiPreferences('dark', policy?.ui.reducedMotion ?? false)}
+              >
+                <Icon name="moon" size={15} />
+                <span>تاریک شبانه</span>
+              </button>
+              <button
+                type="button"
+                class="seg-opt"
+                class:active={policy.ui.themeMode === 'light'}
+                onclick={() => handleUiPreferences('light', policy?.ui.reducedMotion ?? false)}
+              >
+                <Icon name="sun" size={15} />
+                <span>روشن روزانه</span>
+              </button>
+            </div>
+          </div>
+
+          <label class="toggle-line">
+            <input
+              type="checkbox"
+              checked={policy.ui.reducedMotion}
+              onchange={(e) =>
+                handleUiPreferences(
+                  policy?.ui.themeMode ?? 'dark',
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            <span>کاهش حرکت و انیمیشن‌ها (Reduced Motion)</span>
+          </label>
+
+          <dl class="kv-list">
+            <div>
+              <dt>ذخیره‌سازی امن داده</dt>
+              <dd><code class="ltr-inline" dir="ltr">{policy.storageDirLabel}</code></dd>
+            </div>
+            <div>
+              <dt>اصول حریم خصوصی</dt>
+              <dd>بدون اینترنت، بدون تله‌متری، بدون خواندن عنوان پنجره یا کلیدها</dd>
+            </div>
+            <div>
+              <dt>خروج و حذف کامل</dt>
+              <dd>خروج کامل در منوی سینی سیستم و حذف عادی از ویندوز</dd>
+            </div>
+          </dl>
+        </article>
       </section>
     {:else if activeSection === 'performance'}
       <section class="status-grid">
@@ -586,11 +1253,11 @@
           </div>
           <dl class="kv-list tabular">
             <div>
-              <dt>حافظه اختصاصی فعال (Private Working Set)</dt>
+              <dt>حافظه اختصاصی فعال <bdi dir="ltr" class="ltr-paren">(Private Working Set)</bdi></dt>
               <dd>{formatMb(diag.hostMemory.privateWorkingSetBytes)}</dd>
             </div>
             <div>
-              <dt>حافظه تخصیص‌یافته (Private Bytes)</dt>
+              <dt>حافظه تخصیص‌یافته <bdi dir="ltr" class="ltr-paren">(Private Bytes)</bdi></dt>
               <dd>{formatMb(diag.hostMemory.privateBytes)}</dd>
             </div>
             <div>
@@ -657,11 +1324,11 @@
               <dd>{formatCount(diag.webview2ProcessCount)}</dd>
             </div>
             <div>
-              <dt>مجموع Private Working Set</dt>
+              <dt>مجموع <bdi dir="ltr" class="ltr-paren">Private Working Set</bdi></dt>
               <dd>{formatMb(diag.webview2Memory.privateWorkingSetBytes)}</dd>
             </div>
             <div>
-              <dt>مجموع Private Bytes</dt>
+              <dt>مجموع <bdi dir="ltr" class="ltr-paren">Private Bytes</bdi></dt>
               <dd>{formatMb(diag.webview2Memory.privateBytes)}</dd>
             </div>
             <div>
@@ -670,19 +1337,144 @@
             </div>
             <div>
               <dt>آخرین تأخیر نخستین ترسیم صفحه تمرکز بومی</dt>
-              <dd>{formatMs(diag.lastOverlayFirstPaintMs)}</dd>
+              <dd>
+                {formatMs(diag.lastOverlayFirstPaintMs)}
+                {#if lastOverlay}
+                  · {dismissReasonLabel(lastOverlay.dismissReason)}
+                {/if}
+              </dd>
             </div>
           </dl>
-          <p class="footnote">
-            شمارش WebView2 با ردیابی PIDهای مشاهده‌شده از ریشه پردازش همین برنامه انجام می‌شود تا نه
-            مرورگر Edge دخالت کند و نه خروج زودهنگام پروسه والد باعث ثبت موفقیت کاذب شود.
-          </p>
+
+          <div class="split-bar" aria-label="نسبت حافظه میزبان به WebView2">
+            <div class="split-host" style:width={`${Math.max(4, hostSharePct)}%`}></div>
+            <div
+              class="split-wv2"
+              style:width={`${Math.max(0, 100 - Math.max(4, hostSharePct))}%`}
+            ></div>
+          </div>
+
+          <div class="action-row">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              disabled={busyProbe}
+              onclick={handleMemoryProbe}
+            >
+              <Icon name="memory" size={15} />
+              <span>نمونه‌برداری حافظه</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              disabled={busyForeground}
+              onclick={handleToggleForeground}
+            >
+              <Icon name="eye" size={15} />
+              <span>
+                {diag.foregroundMonitoringEnabled ? 'توقف شناسایی برنامه فعال' : 'شناسایی برنامه فعال'}
+              </span>
+            </button>
+            <label class="poll-toggle">
+              <input type="checkbox" bind:checked={livePolling} />
+              <span>به‌روزرسانی ۲ ثانیه‌ای</span>
+            </label>
+          </div>
+
+          {#if diag.foregroundMonitoringEnabled}
+            <div class="fg-box">
+              {#if diag.currentForeground}
+                <span class="badge badge-ok">{foregroundKindLabel(diag.currentForeground.appKind)}</span>
+                <code class="ltr-inline" dir="ltr">{diag.currentForeground.executableName}</code>
+              {:else}
+                <span class="muted">در انتظار تغییر پنجره فعال...</span>
+              {/if}
+            </div>
+          {/if}
         </article>
       </section>
 
       <section class="panel">
+        <div class="exp-header">
+          <div>
+            <h3>آزمایش ۵۰ مرحله‌ای باز و بسته شدن داشبورد (WebView2 Teardown)</h3>
+            <p class="muted">
+              پنجره داشبورد به‌صورت متوالی ساخته و کاملاً تخریب می‌شود. قابل لغو از داشبورد یا منوی
+              سینی سیستم.
+            </p>
+          </div>
+          <div class="bench-controls">
+            {#if !benchmarkRunning}
+              <select bind:value={benchmarkCycles} class="select-input" aria-label="تعداد چرخه‌ها">
+                <option value={50}>۵۰ چرخه (استاندارد)</option>
+                <option value={25}>۲۵ چرخه (میانی)</option>
+                <option value={10}>۱۰ چرخه (سریع)</option>
+              </select>
+              <button type="button" class="btn btn-primary" onclick={handleStartBenchmark}>
+                <Icon name="benchmark" size={15} />
+                <span>اجرای آزمایش</span>
+              </button>
+            {:else}
+              <button type="button" class="btn btn-danger" onclick={handleCancelBenchmark}>
+                <Icon name="stop" size={15} />
+                <span>لغو آزمایش</span>
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if benchmark}
+          <div class="progress-wrap">
+            <div class="progress-meta tabular">
+              <span>وضعیت: <strong>{benchmarkStateLabel(benchmark.state)}</strong></span>
+              <span>
+                {toPersianDigits(benchmark.completedCycles)} از
+                {toPersianDigits(benchmark.plannedCycles)} چرخه ({toPersianDigits(
+                  benchmarkProgressPct,
+                )}٪)
+              </span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" style:width={`${benchmarkProgressPct}%`}></div>
+            </div>
+          </div>
+
+          <dl class="inline-metrics tabular">
+            <div>
+              <dt>پس از چرخه ۵۰ <bdi dir="ltr" class="ltr-paren">(WS / Bytes)</bdi></dt>
+              <dd>
+                {formatMb(benchmark.milestones.afterCycle50PrivateWsBytes)} · {formatMb(
+                  benchmark.milestones.afterCycle50PrivateBytes,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>رشد ۱۰ تا ۵۰ <bdi dir="ltr" class="ltr-paren">(WS / Bytes)</bdi></dt>
+              <dd>
+                {formatSignedMb(benchmark.milestones.growth10To50Bytes)} · {formatSignedMb(
+                  benchmark.milestones.growth10To50PrivateBytes,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>تغییر Handle (کل / ۱۰→۵۰)</dt>
+              <dd>
+                {formatSignedCount(benchmark.milestones.handleDeltaInitialToEnd)} · {formatSignedCount(
+                  benchmark.milestones.handleDelta10To50,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>بیشینه خروج WebView2</dt>
+              <dd>{formatMs(benchmark.milestones.maxWebview2ShutdownMs)}</dd>
+            </div>
+          </dl>
+        {/if}
+      </section>
+
+      <section class="panel">
         <div class="panel-head">
-          <h3>ارزیابی اهداف مهندسی نسخه ۰.۰.۲</h3>
+          <h3>ارزیابی اهداف مهندسی</h3>
           <span class="muted">اهداف آزمایش‌نشده هرگز به‌عنوان موفق علامت نمی‌خورند</span>
         </div>
         <div class="table-wrap">
@@ -696,12 +1488,12 @@
                 <th>توضیح</th>
               </tr>
             </thead>
-            <tbody class="tabular">
-              {#each diag.targetEvaluations as item}
+            <tbody>
+              {#each diag.targetEvaluations as item (item.id)}
                 <tr>
-                  <td>{item.labelFa}</td>
+                  <td><strong>{item.labelFa}</strong></td>
                   <td>{item.targetDescriptionFa}</td>
-                  <td>
+                  <td class="tabular">
                     {#if item.measuredValue !== null}
                       {toPersianDigits(item.measuredValue.toFixed(2))} {item.unit}
                     {:else}
@@ -711,10 +1503,9 @@
                   <td>
                     <span
                       class="badge"
-                      class:badge-success={item.status === 'pass'}
+                      class:badge-ok={item.status === 'pass'}
                       class:badge-danger={item.status === 'fail'}
-                      class:badge-warn={item.status === 'unavailable'}
-                      class:badge-muted={item.status === 'untested'}
+                      class:badge-muted={item.status === 'untested' || item.status === 'unavailable'}
                     >
                       {targetStatusLabel(item.status)}
                     </span>
@@ -726,250 +1517,11 @@
           </table>
         </div>
       </section>
-    {:else if activeSection === 'experiments'}
-      <section class="exp-stack">
-        <article class="panel panel-elevated">
-          <div class="exp-header">
-            <div class="exp-title">
-              <img
-                src="./assets/pixel_lock.png"
-                alt="نشان صفحه تمرکز"
-                width="42"
-                height="42"
-                class="pixel-art art-frame"
-              />
-              <div>
-                <h3>آزمایش صفحه تمرکز بومی (Native Win32 Overlay)</h3>
-                <p class="muted">
-                  نمایش پنجره بومی Win32 مستقل از WebView2 روی تمام مانیتورها با احترام به DPI،
-                  پشتیبانی کامل از <code class="ltr-inline" dir="ltr">Esc</code>،
-                  <code class="ltr-inline" dir="ltr">Alt+F4</code>، دکمه بستن و خروج خودکار پس از ۵
-                  ثانیه. هیچ برنامه‌ای مسدود یا بسته نمی‌شود.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="btn btn-primary"
-              disabled={busyOverlay}
-              onclick={handleTriggerOverlay}
-            >
-              <Icon name="overlay" size={16} />
-              <span>{busyOverlay ? 'در حال نمایش صفحه...' : 'اجرای آزمایش صفحه تمرکز'}</span>
-            </button>
-          </div>
-
-          <dl class="inline-metrics tabular">
-            <div>
-              <dt>تعداد مانیتورها</dt>
-              <dd>{formatCount(lastOverlay?.monitorCount ?? diag.lastOverlayMonitorCount)}</dd>
-            </div>
-            <div>
-              <dt>زمان ساخت پنجره</dt>
-              <dd>{formatMs(lastOverlay?.creationMs ?? diag.lastOverlayCreationMs)}</dd>
-            </div>
-            <div>
-              <dt>تأخیر نخستین ترسیم</dt>
-              <dd>{formatMs(lastOverlay?.firstPaintMs ?? diag.lastOverlayFirstPaintMs)}</dd>
-            </div>
-            <div>
-              <dt>دلیل آخرین خروج</dt>
-              <dd>{lastOverlay ? dismissReasonLabel(lastOverlay.dismissReason) : 'ثبت نشده'}</dd>
-            </div>
-          </dl>
-        </article>
-
-        <article class="panel">
-          <div class="exp-header">
-            <div class="exp-title">
-              <img
-                src="./assets/pixel_plan.png"
-                alt="نشان شناسایی برنامه"
-                width="42"
-                height="42"
-                class="pixel-art art-frame"
-              />
-              <div>
-                <h3>آزمایش شناسایی برنامه فعال (رویدادمحور)</h3>
-                <p class="muted">
-                  با استفاده از <code class="ltr-inline" dir="ltr">SetWinEventHook</code> بدون حلقه
-                  Polling؛ فقط نام فایل اجرایی نمایش داده می‌شود و هیچ عنوان پنجره، متن، کلید
-                  صفحه‌کلید، اسکرین‌شات یا تاریخچه‌ای ذخیره نمی‌شود.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="btn"
-              class:btn-primary={!diag.foregroundMonitoringEnabled}
-              class:btn-danger={diag.foregroundMonitoringEnabled}
-              disabled={busyForeground}
-              onclick={handleToggleForeground}
-            >
-              <Icon name="eye" size={16} />
-              <span>
-                {diag.foregroundMonitoringEnabled ? 'خاموش کردن پایش' : 'روشن کردن پایش'}
-              </span>
-            </button>
-          </div>
-
-          <div class="fg-box">
-            {#if !diag.foregroundMonitoringEnabled}
-              <span class="muted">پایش برنامه فعال خاموش است. برای آزمایش، آن را روشن کنید.</span>
-            {:else if diag.currentForeground}
-              <div class="fg-reading">
-                <span class="badge badge-success">
-                  {foregroundKindLabel(diag.currentForeground.appKind)}
-                </span>
-                <code class="mono-val" dir="auto">{diag.currentForeground.executableName}</code>
-                {#if diag.isPreviewMock}
-                  <span class="badge badge-warn">داده نمایشی</span>
-                {/if}
-              </div>
-            {:else}
-              <span class="muted">پایش فعال است؛ برای مشاهده تغییر، به یک پنجره دیگر بروید.</span>
-            {/if}
-          </div>
-        </article>
-
-        <article class="panel">
-          <div class="exp-header">
-            <div class="exp-title">
-              <img
-                src="./assets/pixel_timer.png"
-                alt="نشان آزمایش چرخه‌ای"
-                width="42"
-                height="42"
-                class="pixel-art art-frame"
-              />
-              <div>
-                <h3>آزمایش ۵۰ مرحله‌ای باز و بسته شدن داشبورد</h3>
-                <p class="muted">
-                  پنجره داشبورد به‌صورت متوالی ساخته و کاملاً تخریب می‌شود تا رهایی حافظه WebView2،
-                  ثبات Handleها و اشیای GDI/USER و CPU بیکار پس از پایان بررسی شود. قابل لغو از
-                  داشبورد یا منوی سینی سیستم.
-                </p>
-              </div>
-            </div>
-
-            <div class="bench-controls">
-              <select
-                aria-label="تعداد چرخه‌ها"
-                bind:value={selectedCycles}
-                disabled={benchmarkRunning}
-                class="select-input"
-              >
-                <option value={50}>۵۰ چرخه (استاندارد)</option>
-                <option value={25}>۲۵ چرخه</option>
-                <option value={10}>۱۰ چرخه (سریع)</option>
-              </select>
-
-              {#if benchmarkRunning}
-                <button type="button" class="btn btn-danger" onclick={handleCancelBenchmark}>
-                  <Icon name="stop" size={16} />
-                  <span>لغو آزمایش</span>
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="btn btn-primary"
-                  disabled={busyBenchmark}
-                  onclick={handleStartBenchmark}
-                >
-                  <Icon name="benchmark" size={16} />
-                  <span>اجرای آزمایش</span>
-                </button>
-              {/if}
-            </div>
-          </div>
-
-          {#if benchmark}
-            <div class="progress-block">
-              <div class="progress-meta tabular">
-                <span>وضعیت: {benchmarkStateLabel(benchmark.state)}</span>
-                <span>
-                  {toPersianDigits(benchmark.completedCycles)} از {toPersianDigits(
-                    benchmark.plannedCycles,
-                  )} چرخه ({toPersianDigits(benchmarkProgressPct)}٪)
-                </span>
-              </div>
-              <div class="progress-track">
-                <div class="progress-fill" style:width={`${benchmarkProgressPct}%`}></div>
-              </div>
-            </div>
-
-            <dl class="inline-metrics tabular">
-              <div>
-                <dt>حافظه اولیه میزبان (WS / Bytes)</dt>
-                <dd>
-                  {formatMb(benchmark.milestones.initialHostPrivateWsBytes)} · {formatMb(
-                    benchmark.milestones.initialHostPrivateBytes,
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt>پس از نخستین بستن (WS)</dt>
-                <dd>{formatMb(benchmark.milestones.afterFirstClosePrivateWsBytes)}</dd>
-              </div>
-              <div>
-                <dt>پس از چرخه ۱۰ (WS)</dt>
-                <dd>{formatMb(benchmark.milestones.afterCycle10PrivateWsBytes)}</dd>
-              </div>
-              <div>
-                <dt>پس از چرخه ۲۵ (WS)</dt>
-                <dd>{formatMb(benchmark.milestones.afterCycle25PrivateWsBytes)}</dd>
-              </div>
-              <div>
-                <dt>پس از چرخه ۵۰ (WS / Bytes)</dt>
-                <dd>
-                  {formatMb(benchmark.milestones.afterCycle50PrivateWsBytes)} · {formatMb(
-                    benchmark.milestones.afterCycle50PrivateBytes,
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt>رشد حافظه ۱۰ تا ۵۰ (WS / Bytes)</dt>
-                <dd>
-                  {formatSignedMb(benchmark.milestones.growth10To50Bytes)} · {formatSignedMb(
-                    benchmark.milestones.growth10To50PrivateBytes,
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt>تغییر Handle (کل / ۱۰ تا ۵۰)</dt>
-                <dd>
-                  {formatSignedCount(benchmark.milestones.handleDeltaInitialToEnd)} · {formatSignedCount(
-                    benchmark.milestones.handleDelta10To50,
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt>تغییر GDI / USER · Handle پس از ۳ ثانیه</dt>
-                <dd>
-                  {formatSignedCount(benchmark.milestones.gdiDeltaInitialToEnd)} / {formatSignedCount(
-                    benchmark.milestones.userDeltaInitialToEnd,
-                  )} · {formatCount(benchmark.milestones.postSettleHandleCount)}
-                </dd>
-              </div>
-              <div>
-                <dt>بیشینه خروج WebView2</dt>
-                <dd>{formatMs(benchmark.milestones.maxWebview2ShutdownMs)}</dd>
-              </div>
-              <div>
-                <dt>CPU بیکار پس از آزمایش (Tray)</dt>
-                <dd>{formatPercent(benchmark.milestones.postSettleIdleCpuPercent)}</dd>
-              </div>
-            </dl>
-          {/if}
-        </article>
-      </section>
-    {:else}
+    {:else if activeSection === 'reports'}
       <section class="panel">
         <div class="panel-head">
           <h3>خروجی گزارش و ابزار عیب‌یابی</h3>
-          <span class="muted">
-            دیالوگ ذخیره در پروسه کمکی ایزوله اجرا می‌شود تا حافظه میزبان افزایش نیابد
-          </span>
+          <span class="muted">دیالوگ ذخیره در پروسه کمکی ایزوله اجرا می‌شود</span>
         </div>
         <div class="action-row">
           <button
@@ -978,7 +1530,7 @@
             disabled={busyExport !== null}
             onclick={() => handleExport('csv')}
           >
-            <Icon name="download" size={16} />
+            <Icon name="download" size={15} />
             <span>{busyExport === 'csv' ? 'در حال ذخیره...' : 'ذخیره گزارش CSV'}</span>
           </button>
           <button
@@ -987,12 +1539,12 @@
             disabled={busyExport !== null}
             onclick={() => handleExport('json')}
           >
-            <Icon name="download" size={16} />
+            <Icon name="download" size={15} />
             <span>{busyExport === 'json' ? 'در حال ذخیره...' : 'ذخیره گزارش JSON'}</span>
           </button>
           <button type="button" class="btn btn-secondary" onclick={handleCopyDiagnostics}>
-            <Icon name={copiedFeedback ? 'check' : 'copy'} size={16} />
-            <span>{copiedFeedback ? 'کپی شد' : 'کپی اطلاعات عیب‌یابی'}</span>
+            <Icon name={copiedFeedback ? 'check' : 'copy'} size={15} />
+            <span>{copiedFeedback ? 'کپی شد!' : 'کپی اطلاعات عیب‌یابی'}</span>
           </button>
         </div>
       </section>
@@ -1001,50 +1553,43 @@
         <div class="panel-head">
           <h3>مشاهده نتایج چرخه‌های آزمایش</h3>
           <span class="muted tabular">
-            {toPersianDigits(benchmark?.samples.length ?? 0)} نمونه ثبت‌شده
+            {benchmark ? toPersianDigits(benchmark.samples.length) : '۰'} نمونه ثبت‌شده
           </span>
         </div>
-
         {#if !benchmark || benchmark.samples.length === 0}
           <div class="empty-state">
-            <p>هنوز چرخه‌ای اجرا نشده است. از بخش «آزمایش‌های بومی» آزمایش ۵۰ مرحله‌ای را اجرا کنید.</p>
+            هنوز چرخه‌ای اجرا نشده است. از بخش «عملکرد و آزمایش‌ها» آزمایش ۵۰ مرحله‌ای را اجرا
+            کنید.
           </div>
         {:else}
           <div class="table-wrap table-scroll">
-            <table class="data-table">
+            <table class="data-table tabular">
               <thead>
                 <tr>
                   <th>چرخه</th>
                   <th>ساخت پنجره</th>
-                  <th>میزبان WS (بسته)</th>
-                  <th>میزبان Bytes (بسته)</th>
-                  <th>WebView2 (باز/بسته)</th>
+                  <th>میزبان (WS)</th>
+                  <th>میزبان (Bytes)</th>
+                  <th>WebView2 (بسته)</th>
                   <th>خروج WebView2</th>
                   <th>Handle</th>
                   <th>GDI / USER</th>
-                  <th>خطا</th>
                 </tr>
               </thead>
-              <tbody class="tabular">
-                {#each benchmark.samples as row}
+              <tbody>
+                {#each benchmark.samples as row (row.cycle)}
                   <tr>
                     <td>{toPersianDigits(row.cycle)}</td>
                     <td>{formatMs(row.dashboardCreationMs)}</td>
                     <td>{formatMb(row.closedHostPrivateWsBytes)}</td>
                     <td>{formatMb(row.closedHostPrivateBytes)}</td>
-                    <td>
-                      {formatCount(row.openWebview2ProcessCount)} / {formatCount(
-                        row.closedWebview2ProcessCount,
-                      )}
-                    </td>
+                    <td>{formatCount(row.closedWebview2ProcessCount)}</td>
                     <td>{formatMs(row.webview2ShutdownMs)}</td>
                     <td>{formatCount(row.closedHandleCount)}</td>
                     <td>
-                      {formatCount(row.closedGdiObjectCount)} / {formatCount(
-                        row.closedUserObjectCount,
-                      )}
+                      {formatCount(row.closedGdiObjectCount)} /
+                      {formatCount(row.closedUserObjectCount)}
                     </td>
-                    <td class={row.error ? 'text-danger' : 'muted'}>{row.error ?? '—'}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -1055,28 +1600,24 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h3>رویدادهای تشخیصی اخیر</h3>
-          <span class="muted tabular">حداکثر ۵۰ رویداد در حافظه</span>
+          <h3>رویدادهای تشخیصی ماندگار (حلقه ۵۰ موردی)</h3>
+          <span class="muted">شامل رویدادهای طرح‌ها، ساعت، ذخیره‌سازی و چرخه حیات</span>
         </div>
-        <div class="log-box">
-          {#if logs.length === 0}
-            <p class="muted">رویدادی ثبت نشده است.</p>
-          {:else}
-            {#each [...logs].reverse() as entry}
-              <div class="log-row">
-                <span class="log-time tabular">{formatUptime(entry.uptimeMs)}</span>
-                <span
-                  class="log-level"
-                  class:lvl-warn={entry.level === 'WARN'}
-                  class:lvl-err={entry.level === 'ERROR'}
-                >
-                  {entry.level}
-                </span>
-                <span class="log-cat">{entry.category}</span>
-                <span class="log-msg">{entry.message}</span>
-              </div>
-            {/each}
-          {/if}
+        <div class="log-box tabular" aria-live="polite">
+          {#each [...logs].reverse() as entry, idx (idx)}
+            <div class="log-row">
+              <span class="log-time">{formatUptime(entry.uptimeMs)}</span>
+              <span
+                class="log-level"
+                class:lvl-warn={entry.level === 'WARN'}
+                class:lvl-err={entry.level === 'ERROR'}
+              >
+                {entry.level}
+              </span>
+              <span class="log-cat">{entry.category}</span>
+              <span class="log-msg">{entry.message}</span>
+            </div>
+          {/each}
         </div>
       </section>
     {/if}
@@ -1086,22 +1627,22 @@
 {#if previewOverlayOpen}
   <div class="preview-overlay" role="dialog" aria-modal="true" aria-label="پیش‌نمایش صفحه تمرکز">
     <div class="preview-overlay-card">
-      <div class="brand-badge large">
+      <div class="brand-icon-wrap">
         <img
           src="./assets/pixel_moon.png"
           alt="نشان هایپرفوکوس"
-          width="48"
-          height="48"
           class="pixel-art"
+          width="36"
+          height="36"
         />
       </div>
-      <h2>آزمایش صفحه تمرکز بومی هایپرفوکوس</h2>
+      <h2>پیش‌نمایش صفحه تمرکز بومی هایپرفوکوس</h2>
       <p class="muted">
-        پیش‌نمایش مرورگر — در نسخه واقعی ویندوز این صفحه با پنجره بومی Win32 و بدون WebView2 روی
-        تمام مانیتورها نمایش داده می‌شود.
+        در نسخه واقعی ویندوز این صفحه با پنجره بومی Win32 و مستقل از WebView2 روی تمام مانیتورها
+        نمایش داده می‌شود.
       </p>
       <p class="overlay-countdown tabular">
-        خروج خودکار تا {toPersianDigits(previewOverlaySeconds)} ثانیه دیگر
+        خروج خودکار تا {toPersianDigits(previewOverlayCountdown)} ثانیه دیگر
       </p>
       <button type="button" class="btn btn-primary" onclick={closePreviewOverlay}>
         بستن صفحه تمرکز (Esc)
@@ -1113,32 +1654,31 @@
 <style>
   .shell {
     display: grid;
-    grid-template-columns: 244px minmax(0, 1fr);
+    grid-template-columns: 256px minmax(0, 1fr);
     min-height: 100vh;
     background: var(--bg);
-    color: var(--ink);
   }
 
   .sidebar {
     background: var(--surface);
     border-inline-end: 1px solid var(--border);
-    padding: 20px 16px;
+    padding: 20px 14px;
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
   }
 
   .brand {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding-bottom: 16px;
+    padding: 4px 6px 14px;
     border-bottom: 1px solid var(--border);
   }
 
-  .brand-badge {
-    width: 46px;
-    height: 46px;
+  .brand-icon-wrap {
+    width: 44px;
+    height: 44px;
     border-radius: var(--radius-md);
     background: var(--accent-container);
     border: 1px solid var(--border-strong);
@@ -1147,21 +1687,14 @@
     flex-shrink: 0;
   }
 
-  .brand-badge.large {
-    width: 64px;
-    height: 64px;
-    margin-inline: auto;
-  }
-
   .brand-text h1 {
     margin: 0;
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 700;
-    line-height: 1.3;
   }
 
   .version-tag {
-    margin: 2px 0 0;
+    display: inline-block;
     font-size: 12px;
     color: var(--subtle);
   }
@@ -1169,7 +1702,8 @@
   .nav-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
+    flex: 1;
   }
 
   .nav-item {
@@ -1178,20 +1712,18 @@
     gap: 10px;
     width: 100%;
     padding: 10px 12px;
-    border: 1px solid transparent;
     border-radius: var(--radius-md);
+    border: 1px solid transparent;
     background: transparent;
     color: var(--subtle);
-    cursor: pointer;
+    font-weight: 500;
     text-align: start;
-    transition:
-      background var(--transition-fast),
-      color var(--transition-fast),
-      border-color var(--transition-fast);
+    cursor: pointer;
+    transition: background var(--transition-fast), color var(--transition-fast);
   }
 
   .nav-item:hover {
-    background: var(--surface-elevated);
+    background: var(--inset);
     color: var(--ink);
   }
 
@@ -1202,29 +1734,46 @@
     font-weight: 600;
   }
 
-  .sidebar-footer {
-    margin-top: auto;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+  .nav-pill {
+    margin-inline-start: auto;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--inset);
+    color: var(--subtle);
+    font-size: 11.5px;
+    font-weight: 700;
   }
 
-  .engine-pill {
+  .nav-pill.pill-active {
+    background: var(--success-container);
+    color: var(--success);
+  }
+
+  .sidebar-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .mode-badge {
     display: inline-flex;
     align-items: center;
     gap: 8px;
     padding: 6px 10px;
     border-radius: var(--radius-pill);
-    background: var(--success-container);
-    color: var(--success);
     font-size: 12px;
     font-weight: 600;
     width: fit-content;
   }
 
-  .engine-pill.demo {
+  .mode-native {
+    background: var(--success-container);
+    color: var(--success);
+  }
+
+  .mode-preview {
     background: var(--warning-container);
     color: var(--warning);
   }
@@ -1233,39 +1782,42 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: currentColor;
   }
 
-  .mini-facts {
-    margin: 0;
+  .dot-ok {
+    background: var(--success);
+  }
+
+  .dot-warn {
+    background: var(--warning);
+  }
+
+  .mini-meta {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     font-size: 12px;
+    color: var(--subtle);
   }
 
-  .mini-facts div {
+  .mini-meta div {
     display: flex;
     justify-content: space-between;
     gap: 8px;
   }
 
-  .mini-facts dt {
-    color: var(--subtle);
-  }
-
-  .mini-facts dd {
-    margin: 0;
+  .mini-meta strong {
     color: var(--ink);
-    font-weight: 600;
   }
 
   .content {
-    padding: 24px 28px;
+    padding: 24px 28px 36px;
     display: flex;
     flex-direction: column;
     gap: 18px;
-    min-width: 0;
+    max-width: 1160px;
+    width: 100%;
+    margin-inline: auto;
   }
 
   .topbar {
@@ -1285,7 +1837,7 @@
   .subtitle {
     margin: 4px 0 0;
     color: var(--subtle);
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   .topbar-actions {
@@ -1295,63 +1847,63 @@
     flex-wrap: wrap;
   }
 
-  .toggle-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 12px;
-    border-radius: var(--radius-md);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--subtle);
-    font-size: 13px;
-    cursor: pointer;
-  }
-
-  .toggle-chip input {
-    accent-color: var(--accent);
-  }
-
   .banner {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
-    padding: 12px 14px;
+    gap: 12px;
+    padding: 12px 16px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
-    font-size: 13px;
-  }
-
-  .banner p {
-    margin: 2px 0 0;
-    color: var(--ink);
-  }
-
-  .banner-info {
-    background: var(--accent-container);
-    border-color: var(--border-strong);
-    color: var(--accent);
-  }
-
-  .banner-success {
-    background: var(--success-container);
-    border-color: #1f6b55;
-    color: var(--success);
   }
 
   .banner-warn {
     background: var(--warning-container);
-    border-color: #6b4e1c;
+    border-color: var(--warning);
     color: var(--warning);
   }
 
-  .banner-error {
+  .banner-danger {
     background: var(--danger-container);
-    border-color: #6e2b36;
+    border-color: var(--danger);
     color: var(--danger);
   }
 
-  .banner-close {
+  .banner p {
+    margin: 3px 0 0;
+    color: var(--ink);
+    font-size: 12.5px;
+  }
+
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    border: 1px solid var(--border);
+    background: var(--surface-elevated);
+  }
+
+  .toast-success {
+    background: var(--success-container);
+    border-color: var(--success);
+    color: var(--success);
+  }
+
+  .toast-warn {
+    background: var(--warning-container);
+    border-color: var(--warning);
+    color: var(--warning);
+  }
+
+  .toast-error {
+    background: var(--danger-container);
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+
+  .toast-close {
     margin-inline-start: auto;
     border: 0;
     background: transparent;
@@ -1362,15 +1914,50 @@
     padding: 0 4px;
   }
 
+  .hero-strip {
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 18px;
+    flex-wrap: wrap;
+  }
+
+  .hero-main {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .hero-title-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .hero-title-row h3 {
+    margin: 0;
+    font-size: 16.5px;
+  }
+
+  .hero-main p {
+    margin: 4px 0 0;
+    font-size: 13px;
+  }
+
+  .hero-controls {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
   .status-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-
-  .exp-stack {
-    display: flex;
-    flex-direction: column;
     gap: 16px;
   }
 
@@ -1397,39 +1984,300 @@
     flex-wrap: wrap;
   }
 
-  .panel-head h3,
-  .exp-title h3 {
+  .panel-head h3 {
     margin: 0;
     font-size: 15px;
     font-weight: 700;
-  }
-
-  .exp-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-  }
-
-  .exp-title {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    max-width: 68ch;
-  }
-
-  .exp-title p {
-    margin: 4px 0 0;
-    font-size: 13px;
   }
 
   .art-frame {
     background: var(--inset);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
-    padding: 4px;
+    padding: 6px;
     flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .section-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .section-bar p {
+    margin: 0;
+    max-width: 68ch;
+    font-size: 13px;
+  }
+
+  .pending-panel {
+    border-color: var(--warning);
+    background: var(--warning-container);
+  }
+
+  .pending-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pending-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+  }
+
+  .pending-item p {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+  }
+
+  .plans-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .plan-card {
+    gap: 10px;
+  }
+
+  .plan-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .plan-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .plan-title-group h3 {
+    margin: 0;
+    font-size: 15.5px;
+  }
+
+  .plan-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .plan-meta {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--subtle);
+  }
+
+  .plan-meta > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .app-summary {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--inset);
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--ink);
+  }
+
+  .lock-note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--inset);
+    color: var(--warning);
+    font-size: 12.5px;
+  }
+
+  .empty-panel {
+    align-items: center;
+    text-align: center;
+    padding: 32px 24px;
+  }
+
+  .empty-panel h3 {
+    margin: 4px 0 0;
+  }
+
+  .empty-panel p {
+    margin: 0;
+    max-width: 48ch;
+  }
+
+  .timer-panel {
+    gap: 18px;
+  }
+
+  .timer-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .timer-header h3 {
+    margin: 0;
+    font-size: 16px;
+  }
+
+  .timer-header p {
+    margin: 4px 0 0;
+    font-size: 13px;
+  }
+
+  .timer-active-box {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    align-items: center;
+    text-align: center;
+    padding: 18px;
+    background: var(--inset);
+    border-radius: var(--radius-md);
+  }
+
+  .timer-clock {
+    font-size: 44px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+    line-height: 1.1;
+  }
+
+  .timer-setup {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .preset-chip {
+    padding: 9px 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--code-bg);
+    color: var(--ink);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .preset-chip.active {
+    background: var(--accent-container);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .custom-timer-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .inline-field,
+  .field-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .inline-field span,
+  .field-box span,
+  .pref-label {
+    font-size: 12.5px;
+    color: var(--subtle);
+    font-weight: 600;
+  }
+
+  .num-input,
+  .field-box input {
+    background: var(--code-bg);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    min-height: 38px;
+  }
+
+  .num-input {
+    width: 140px;
+  }
+
+  .form-row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .toggle-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .pref-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .segmented-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    background: var(--code-bg);
+    padding: 4px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+  }
+
+  .seg-opt {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--subtle);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .seg-opt.active {
+    background: var(--accent-container);
+    color: var(--accent);
   }
 
   .ltr-inline {
@@ -1458,7 +2306,7 @@
     align-items: baseline;
     gap: 16px;
     padding-bottom: 8px;
-    border-bottom: 1px solid rgba(38, 54, 84, 0.55);
+    border-bottom: 1px solid var(--border);
   }
 
   .kv-list div:last-child {
@@ -1477,6 +2325,93 @@
     text-align: end;
   }
 
+  .split-bar {
+    height: 10px;
+    border-radius: var(--radius-pill);
+    background: var(--inset);
+    overflow: hidden;
+    display: flex;
+  }
+
+  .split-host {
+    background: var(--success);
+  }
+
+  .split-wv2 {
+    background: var(--accent);
+    opacity: 0.72;
+  }
+
+  .fg-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+  }
+
+  .exp-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .exp-header h3 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .exp-header p {
+    margin: 4px 0 0;
+    font-size: 13px;
+  }
+
+  .bench-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .select-input {
+    background: var(--inset);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+
+  .progress-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    color: var(--subtle);
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: var(--radius-pill);
+    background: var(--inset);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width var(--transition-fast);
+  }
+
   .inline-metrics {
     margin: 0;
     display: grid;
@@ -1493,79 +2428,44 @@
 
   .inline-metrics dt {
     color: var(--subtle);
-    font-size: 12px;
+    font-size: 11.5px;
+    margin-bottom: 4px;
   }
 
   .inline-metrics dd {
-    margin: 4px 0 0;
+    margin: 0;
+    font-size: 13px;
     font-weight: 700;
-    font-size: 13.5px;
   }
 
-  .split-bar {
+  .action-row {
     display: flex;
-    height: 12px;
-    border-radius: var(--radius-pill);
-    overflow: hidden;
-    background: var(--inset);
-    border: 1px solid var(--border);
-  }
-
-  .split-host {
-    background: var(--success);
-  }
-
-  .split-wv2 {
-    background: var(--accent);
-  }
-
-  .split-legend {
-    display: flex;
-    gap: 18px;
     flex-wrap: wrap;
-    font-size: 12px;
-    color: var(--subtle);
-  }
-
-  .swatch {
-    display: inline-block;
-    width: 10px;
-    height: 10px;
-    border-radius: 3px;
-    margin-inline-end: 6px;
-    vertical-align: middle;
-  }
-
-  .swatch-host {
-    background: var(--success);
-  }
-
-  .swatch-wv2 {
-    background: var(--accent);
-  }
-
-  .action-row,
-  .bench-controls {
-    display: flex;
     align-items: center;
     gap: 10px;
-    flex-wrap: wrap;
+  }
+
+  .poll-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--subtle);
+    cursor: pointer;
   }
 
   .btn {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 9px 14px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    justify-content: center;
+    gap: 7px;
+    border-radius: var(--radius-sm);
+    padding: 8px 14px;
     font-weight: 600;
     font-size: 13px;
     cursor: pointer;
-    transition:
-      background var(--transition-fast),
-      border-color var(--transition-fast),
-      transform var(--transition-fast);
+    border: 1px solid transparent;
+    transition: background var(--transition-fast), border-color var(--transition-fast);
   }
 
   .btn:disabled {
@@ -1575,128 +2475,71 @@
 
   .btn-primary {
     background: var(--accent);
-    border-color: var(--accent);
     color: var(--on-accent);
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    filter: brightness(1.06);
   }
 
   .btn-secondary {
     background: var(--inset);
-    border-color: var(--border-strong);
     color: var(--ink);
+    border-color: var(--border-strong);
   }
 
-  .btn-secondary:hover:not(:disabled) {
-    background: var(--accent-container);
+  .btn-ghost {
+    background: transparent;
+    color: var(--subtle);
+    border-color: var(--border);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--inset);
   }
 
   .btn-danger {
+    background: var(--danger);
+    color: #fff;
+  }
+
+  .btn-danger-outline {
     background: var(--danger-container);
-    border-color: var(--danger);
     color: var(--danger);
-  }
-
-  .btn-danger:hover:not(:disabled) {
-    filter: brightness(1.08);
-  }
-
-  .select-input {
-    background: var(--inset);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    color: var(--ink);
-    padding: 8px 12px;
-    font-size: 13px;
+    border-color: var(--danger);
   }
 
   .badge {
     display: inline-flex;
     align-items: center;
+    gap: 5px;
     padding: 3px 10px;
     border-radius: var(--radius-pill);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
-    border: 1px solid transparent;
+    white-space: nowrap;
   }
 
   .badge-accent {
     background: var(--accent-container);
     color: var(--accent);
-    border-color: var(--border-strong);
   }
 
-  .badge-success {
+  .badge-ok {
     background: var(--success-container);
     color: var(--success);
-    border-color: #1f6b55;
   }
 
   .badge-warn {
     background: var(--warning-container);
     color: var(--warning);
-    border-color: #6b4e1c;
   }
 
   .badge-danger {
     background: var(--danger-container);
     color: var(--danger);
-    border-color: #6e2b36;
   }
 
   .badge-muted {
     background: var(--inset);
     color: var(--subtle);
-    border-color: var(--border);
-  }
-
-  .fg-box {
-    background: var(--code-bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 12px 14px;
-  }
-
-  .fg-reading {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .mono-val {
-    font-family: var(--font-mono);
-    font-size: 13px;
-    color: var(--ink);
-    unicode-bidi: plaintext;
-  }
-
-  .progress-block {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .progress-meta {
-    display: flex;
-    justify-content: space-between;
-    font-size: 12px;
-    color: var(--subtle);
-  }
-
-  .progress-track {
-    height: 8px;
-    border-radius: var(--radius-pill);
-    background: var(--inset);
-    overflow: hidden;
-  }
-
-  .progress-fill {
-    height: 100%;
-    background: var(--accent);
-    transition: width var(--transition-fast);
   }
 
   .table-wrap {
@@ -1730,7 +2573,6 @@
     font-weight: 600;
     position: sticky;
     top: 0;
-    z-index: 1;
   }
 
   .data-table tr:last-child td {
@@ -1742,7 +2584,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     padding: 12px;
-    max-height: 240px;
+    max-height: 250px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -1777,7 +2619,8 @@
     color: var(--danger);
   }
 
-  .empty-state {
+  .empty-state,
+  .loading-box {
     padding: 20px;
     text-align: center;
     background: var(--code-bg);
@@ -1794,10 +2637,6 @@
     margin: 0;
     font-size: 12px;
     color: var(--subtle);
-  }
-
-  .text-danger {
-    color: var(--danger);
   }
 
   .preview-overlay {

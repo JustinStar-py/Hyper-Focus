@@ -1,6 +1,9 @@
 <script lang="ts">
   export type IconName =
     | 'status'
+    | 'plans'
+    | 'timer'
+    | 'settings'
     | 'performance'
     | 'experiments'
     | 'reports'
@@ -14,7 +17,14 @@
     | 'copy'
     | 'check'
     | 'warn'
-    | 'shield';
+    | 'shield'
+    | 'plus'
+    | 'edit'
+    | 'trash'
+    | 'lock'
+    | 'clock'
+    | 'sun'
+    | 'moon';
 
   interface Props {
     name: IconName;
@@ -37,6 +47,22 @@
     <rect x="9" y="2" width="5" height="5" fill="currentColor" opacity="0.55" />
     <rect x="2" y="9" width="5" height="5" fill="currentColor" opacity="0.55" />
     <rect x="9" y="9" width="5" height="5" fill="currentColor" />
+  {:else if name === 'plans'}
+    <rect x="2" y="3" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.5" />
+    <path d="M2 6.5h12M5.5 1.5V4M10.5 1.5V4" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
+    <rect x="4.5" y="8.8" width="2.5" height="2.5" fill="currentColor" />
+    <rect x="9" y="8.8" width="2.5" height="2.5" fill="currentColor" opacity="0.6" />
+  {:else if name === 'timer'}
+    <circle cx="8" cy="9" r="5" stroke="currentColor" stroke-width="1.5" />
+    <path d="M6 2h4M8 9V6.2M8 9l2 1.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
+  {:else if name === 'settings'}
+    <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.5" />
+    <path
+      d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="square"
+    />
   {:else if name === 'performance'}
     <rect x="2" y="10" width="2.5" height="4" fill="currentColor" />
     <rect x="6.75" y="6" width="2.5" height="8" fill="currentColor" />
@@ -82,6 +108,23 @@
   {:else if name === 'shield'}
     <path d="M8 1.8 13.5 4v4.2c0 3-2.3 5.2-5.5 6-3.2-.8-5.5-3-5.5-6V4L8 1.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
     <path d="M5.5 8 7.3 9.8 10.8 6.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
+  {:else if name === 'plus'}
+    <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" />
+  {:else if name === 'edit'}
+    <path d="M11 2.5 13.5 5 6 12.5H3.5V10L11 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+  {:else if name === 'trash'}
+    <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+  {:else if name === 'lock'}
+    <rect x="3.5" y="7" width="9" height="6.5" rx="1" stroke="currentColor" stroke-width="1.5" />
+    <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" stroke-width="1.5" />
+  {:else if name === 'clock'}
+    <circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.5" />
+    <path d="M8 4.8V8l2.5 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
+  {:else if name === 'sun'}
+    <circle cx="8" cy="8" r="2.8" fill="currentColor" />
+    <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
+  {:else if name === 'moon'}
+    <path d="M11.8 10.6A5.2 5.2 0 0 1 5.4 4.2a5.5 5.5 0 1 0 6.4 6.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
   {/if}
 </svg>
 

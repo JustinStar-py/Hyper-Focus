@@ -3,16 +3,59 @@ import { listen } from '@tauri-apps/api/event';
 import type {
   BackendAdapter,
   BenchmarkReport,
+  DesktopPolicyOverview,
   DiagnosticEntry,
   ExportFormat,
   ExportReportResult,
   ForegroundAppInfo,
   OverlayExperimentResult,
+  Plan,
+  PolicyMutationResult,
   ProcessDiagnostics,
+  ProtectionSettings,
+  ThemeMode,
 } from '../contracts/types';
 
 export const backend: BackendAdapter = {
   isPreviewMock: false,
+
+  async getPolicyState(): Promise<DesktopPolicyOverview> {
+    return invoke<DesktopPolicyOverview>('get_policy_state');
+  },
+
+  async reconcilePolicy(): Promise<DesktopPolicyOverview> {
+    return invoke<DesktopPolicyOverview>('reconcile_policy');
+  },
+
+  async savePlan(plan: Plan, original: Plan | null): Promise<PolicyMutationResult> {
+    return invoke<PolicyMutationResult>('save_plan', { plan, original });
+  },
+
+  async deletePlan(plan: Plan): Promise<PolicyMutationResult> {
+    return invoke<PolicyMutationResult>('delete_plan', { plan });
+  },
+
+  async updateSettings(
+    next: ProtectionSettings,
+    previous: ProtectionSettings,
+  ): Promise<PolicyMutationResult> {
+    return invoke<PolicyMutationResult>('update_settings', { next, previous });
+  },
+
+  async cancelPendingChange(id: string): Promise<PolicyMutationResult> {
+    return invoke<PolicyMutationResult>('cancel_pending_change', { id });
+  },
+
+  async startOneShotTimer(minutes: number): Promise<PolicyMutationResult> {
+    return invoke<PolicyMutationResult>('start_one_shot_timer', { minutes });
+  },
+
+  async setUiPreferences(
+    themeMode: ThemeMode,
+    reducedMotion: boolean,
+  ): Promise<DesktopPolicyOverview> {
+    return invoke<DesktopPolicyOverview>('set_ui_preferences', { themeMode, reducedMotion });
+  },
 
   async getDiagnostics(): Promise<ProcessDiagnostics> {
     return invoke<ProcessDiagnostics>('get_diagnostics');
@@ -52,6 +95,13 @@ export const backend: BackendAdapter = {
 
   async buildClipboardSummary(): Promise<string> {
     return invoke<string>('build_clipboard_summary');
+  },
+
+  async onPolicyUpdated(cb: (state: DesktopPolicyOverview) => void): Promise<() => void> {
+    const unlisten = await listen<DesktopPolicyOverview>('hf:policy-updated', (event) => {
+      cb(event.payload);
+    });
+    return unlisten;
   },
 
   async onForegroundChanged(cb: (info: ForegroundAppInfo) => void): Promise<() => void> {

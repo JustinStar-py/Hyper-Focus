@@ -1,44 +1,29 @@
-# Hyper Focus Desktop v0.0.2 — Architecture (Hybrid B+ PoC)
+# Hyper Focus Desktop Architecture (`v0.1.0`)
 
-این سند معماری پیاده‌سازی‌شده در نسخه آزمایشی `v0.0.2` را برای اعتبارسنجی عملی پیش از ادغام در `main` و ورود به `v0.1.0` مستند می‌کند.
+## 1. Verified Hybrid B+ Architecture
 
-## ۱. الگوی پردازشی Hybrid B+
+Validated on real Windows 11 Pro (`Build 26300`, WebView2 `159.x`) in `v0.0.1`/`v0.0.2`:
 
-| جزء | پیاده‌سازی در v0.0.1 | دلیل معماری |
-| :--- | :--- | :--- |
-| میزبان پس‌زمینه و Tray | تک‌پروسه Rust + Tauri v2 (`hyper-focus.exe`) | صفر IPC اختصاصی در MVP، یکپارچگی ساده و شروع بدون WebView با `--background` |
-| داشبورد و گزارش‌ها | Tauri v2 WebView2 (`Svelte 5 + TS + Custom CSS`) ساخت در لحظه و **تخریب کامل هنگام بستن** | رهاسازی درخت پروسه‌های `msedgewebview2.exe` هنگام بسته بودن پنجره |
-| صفحه تمرکز (Focus Overlay) | پنجرهٔ بومی **Native Win32** (`windows-rs` + GDI + HiDPI + کنترل استاندارد `BUTTON`) | تأخیر بسیار پایین (هدف `< 150 ms`)، مستقل از WebView2، مصرف RAM ناچیز حتی روی چند مانیتور |
-| تشخیص برنامه فعال | `SetWinEventHook(EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT)` روی نخ اختصاصی با پیام‌حلقهٔ Win32 | کاملاً رویدادمحور بدون Polling؛ شناسایی Win32 و MSIX/UWP (`ApplicationFrameHost.exe` + `GetApplicationUserModelId`) |
+- **Single long-lived Rust host (`hyper-focus.exe`)** owning the system tray, pure-Rust policy coordinator, atomic CRC32 storage, and an event-driven `Condvar` next-boundary scheduler (`0.00%` idle CPU, ~`1–4 MB` Private Working Set).
+- **On-demand WebView2 dashboard** created only when the user opens the UI and completely destroyed on close (releasing 100% of `msedgewebview2.exe` subprocesses in ~`326 ms` median).
+- **Native Win32 Focus Overlay** (`CreateWindowExW` + `WS_EX_LAYOUTRTL` + `GetDpiForWindow` + `WM_CLOSE`/`Alt+F4` + `Esc`) completely independent of WebView2 (~`60 ms` first paint).
+- **Out-of-process Save File dialog** (`--internal-save-dialog`) preventing Windows Explorer/OneDrive shell DLLs from loading into the tray host (measured `7.86 MB` vs `31.68 MB` in-process).
 
-## ۲. چرخه حیات پنجره و خروج امن
+## 2. Crate Boundaries
 
-- آرایهٔ `app.windows` در `desktop/src-tauri/tauri.conf.json` خالی (`[]`) است.
-- در اجرای `--background`، هیچ `WebviewWindow` ساخته نمی‌شود و تنها Tray و وضعیت Rust بالا می‌آیند.
-- بستن داشبورد پنجره را `hide()` نمی‌کند؛ بلکه پنجره و WebView2 تخریب می‌شوند و `RunEvent::ExitRequested` با بررسی پرچم `explicit_exit` از خروج پروسهٔ Rust جلوگیری می‌کند (`api.prevent_exit()`).
-- پس از رویداد `WindowEvent::Destroyed`، یک ناظر محدود (حداکثر ۱۵ ثانیه، غیرپیوسته) خروج پروسه‌های `msedgewebview2.exe` متعلق به همین پروسه را ثبت می‌کند.
-- کلیک روی **«خروج کامل»** در منوی سینی سیستم، `explicit_exit = true` تنظیم کرده، مانیتور پیش‌زمینه و هر آزمایش در حال اجرا را متوقف می‌کند و با `app.exit(0)` کل پروسه را تمیز می‌بندد.
+| Crate | Unsafe Allowed | External Crates | Responsibility |
+|---|---|---|---|
+| `hyperfocus-core` | `#![forbid(unsafe_code)]` | `serde`, `serde_json` | Pure weekly interval math, `Asia/Tehran` (`+03:30`) schedule engine, loosening/coverage oracle, 6-hour `DelayDeadline`, `OneShotTimer`, clock consistency, IEEE CRC32 envelope, diagnostics |
+| `hyperfocus-storage` | `#![forbid(unsafe_code)]` | `hyperfocus-core`, `serde`, `serde_json` | Atomic `.tmp` + `sync_all` + rename writer, `policy_state.json` + verified `policy_state.backup.json`, `runtime_state.json`, bounded 50-entry `diag_ring.json` |
+| `hyperfocus-win32` | Isolated & documented | `hyperfocus-core`, `windows 0.62.2` | `GetTickCount64`, `K32GetProcessMemoryInfo`, `GetGuiResources`, `SetWinEventHook`, Native Win32 overlay, isolated file dialog |
+| `hyperfocus-desktop` (`src-tauri`) | None | `tauri 2.13.1` + workspace crates | Lifecycle, tray menu/tooltip, `BoundaryScheduler` (`Condvar`), Tauri IPC commands |
 
-## ۳. جداسازی حافظه و روش اندازه‌گیری
+## 3. Time & Reboot Semantics (Windows vs. Android)
 
-- حافظهٔ پروسهٔ میزبان با `K32GetProcessMemoryInfo` و ساختار `PROCESS_MEMORY_COUNTERS_EX2` (برای `PrivateWorkingSetSize` و `PrivateUsage`) خوانده می‌شود. در بیلدهای قدیمی‌تر ویندوز که `EX2` پشتیبانی نشود، به `PROCESS_MEMORY_COUNTERS_EX` سقوط کرده و `PrivateWorkingSetSize` را صادقانه `در دسترس نیست` گزارش می‌دهد.
-- پردازش‌های `msedgewebview2.exe` با پیمایش BFS روی درخت پردازش (`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`) از ریشهٔ PID همین برنامه **همراه با ردیابی PIDهای مشاهده‌شده در حالت باز** بررسی می‌شوند؛ خروج کامل تنها در صورت دریافت قطعی `Some(0)` (و هرگز در صورت خطای اسنپ‌شات `None`) ثبت می‌گردد.
-- شمارنده‌های `GDI Objects` و `USER Objects` از طریق `GetGuiResources` و هر دو معیار `Private Working Set` و `Private Bytes` در تمام نقاط عطف ثبت می‌شوند.
-- مصرف پردازنده بیکار (`idle_tray_cpu_percent`) صرفاً در حالت بسته بودن داشبورد (Tray-Only) اندازه‌گیری می‌شود و جدا از مصرف لحظه‌ای هنگام باز بودن UI نمایش داده می‌شود.
-- دیالوگ ذخیرهٔ فایل (`GetSaveFileNameW`) در یک پروسهٔ کمکی کوتاه‌عمر (`--internal-save-dialog`) اجرا می‌شود تا پس از بسته‌شدن دیالوگ، تمام DLLها و Handleهای Explorer/OneDrive به‌طور ۱۰۰٪ توسط سیستم‌عامل آزاد شوند و حافظهٔ پروسهٔ میزبان افزایش نیابد.
+- **Monotonic clock:** `GetTickCount64()` counts milliseconds since Windows boot *including* sleep/hibernation, matching Android's `SystemClock.elapsedRealtime()`.
+- **Schedule timezone:** `Asia/Tehran` (`UTC+03:30`, permanent no-DST since Sep 2022) matches Android's `PolicyClock.zone`.
+- **Reboot detection caveat:** Unlike Android's `Settings.Global.BOOT_COUNT`, unprivileged Win32 does not expose a wall-independent integer boot counter. `hyperfocus-win32` passes `boot_id = -1`, relying on `GetTickCount64()` monotonicity (`elapsed < last_elapsed` guarantees reboot; same-boot forward/backward wall jumps > 5 min trigger `clockSuspect` and active-plan hold offset, recovering after 60 minutes of steady operation).
 
-## ۴. ایزولاسیون امنیتی و حریم خصوصی
+## 4. Known Upstream Behavior
 
-- در `desktop/src-tauri/capabilities/main.json` فقط `core:event:default` برای پنجرهٔ `"main"` فعال است؛ هیچ پلاگین `fs`، `shell` یا `http` نصب یا فعال نیست.
-- CSP سخت‌گیرانه (`connect-src 'none'`، بدون اسکریپت یا فونت خارجی) و `withGlobalTauri: false`.
-- ذخیرهٔ گزارش CSV/JSON از طریق دیالوگ بومی Win32 (`GetSaveFileNameW`) در Rust انجام می‌شود؛ فرانت‌اند هیچ مسیر دلخواهی را به Rust دیکته نمی‌کند.
-- تشخیص برنامهٔ فعال فقط نام فایل اجرایی یا شناسهٔ پکیج (بدون مسیر پوشهٔ کاربر، بدون `GetWindowTextW`، بدون محتوای پنجره، بدون صفحه‌کلید، بدون اسکرین‌شات و بدون ذخیرهٔ تاریخچه) را نمایش می‌دهد.
-- آداپتور `mockAdapter.ts` در `vite.config.ts` هنگام بیلد تولیدی به‌طور کامل از گراف ماژول حذف می‌شود و در CI نبود رشتهٔ نگهبان آن در `dist/` بررسی می‌گردد.
-
-## ۵. محدودیت‌های شناخته‌شده در v0.0.1
-
-- این نسخه یک **PoC آزمایشی** است و فاقد موتور زمان‌بندی، مسدودسازی خودکار برنامه‌ها، حالت سخت‌گیرانه، تأخیر ۶ساعته، شروع خودکار با ویندوز، Windows Service یا امضای کد (Code Signing) است.
-- برنامه‌های اجراشده با دسترسی Administrator به‌دلیل **UIPI** ممکن است با وضعیت «سطح دسترسی بالاتر» گزارش شوند.
-- بازی‌های Fullscreen Exclusive (DirectX/Vulkan) ممکن است روی پنجره‌های `WS_EX_TOPMOST` استاندارد نمایش داده شوند.
-- در اجرای بدون امضای کد، ویندوز SmartScreen ممکن است هنگام اجرای نخستین نصاب یا EXE هشدار «ناشر ناشناس» نمایش دهد؛ صحت فایل را با `SHA256SUMS.txt` بررسی کنید.
-- اگر معیارهای Go/No-Go حافظه یا رهاسازی WebView2 روی ویندوز واقعی رد شوند، معماری Crateها (`hyperfocus-core` و `hyperfocus-win32`) برای جداسازی Agent بومی Rust از UI (معماری C) آماده است.
+- **WebView2 `+1` Process handle per controller close:** Verified via `GDI Δ = 0`, `USER Δ = 0`, and [MicrosoftEdge/WebView2Feedback#5838](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5838) (reproduced on Windows 11 Build `26300` in minimal Win32 C++). Negligible in normal daily usage (limit ~16.7M handles); tracked upstream.
