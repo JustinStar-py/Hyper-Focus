@@ -3,10 +3,12 @@ use crate::state::{AppState, DesktopPolicyOverview, PolicyMutationResult};
 use crate::tray::sync_tray_tooltip;
 use hyperfocus_core::{
     report_to_csv, report_to_json, sanitize_diagnostic_text, BenchmarkConfig, BenchmarkReport,
-    DiagnosticEntry, ExportFormat, MemoryMeasurement, OverlayExperimentResult, Plan,
-    ProcessDiagnostics, ProtectionSettings, MAX_BENCHMARK_CYCLES,
+    DesktopAppCandidate, DiagnosticEntry, ExportFormat, MemoryMeasurement, OverlayExperimentResult,
+    Plan, ProcessDiagnostics, ProtectionSettings, MAX_BENCHMARK_CYCLES,
 };
-use hyperfocus_win32::{pick_save_report_path, run_focus_overlay_experiment};
+use hyperfocus_win32::{
+    discover_desktop_apps, pick_save_report_path, run_focus_overlay_experiment,
+};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -29,8 +31,17 @@ pub fn get_policy_state(state: State<'_, AppState>) -> DesktopPolicyOverview {
 }
 
 #[tauri::command]
+pub fn list_desktop_apps() -> Vec<DesktopAppCandidate> {
+    discover_desktop_apps()
+}
+
+#[tauri::command]
 pub fn reconcile_policy(app: AppHandle, state: State<'_, AppState>) -> DesktopPolicyOverview {
-    let overview = state.reconcile_policy("manual");
+    let mut overview = state.reconcile_policy("manual");
+    state
+        .enforcer
+        .sync_with_snapshot(&app, &overview.snapshot);
+    overview.enforcement = state.enforcer.status();
     sync_tray_tooltip(&app, &overview);
     overview
 }
@@ -42,7 +53,11 @@ pub fn save_plan(
     plan: Plan,
     original: Option<Plan>,
 ) -> Result<PolicyMutationResult, String> {
-    let res = state.save_plan(plan, original)?;
+    let mut res = state.save_plan(plan, original)?;
+    state
+        .enforcer
+        .sync_with_snapshot(&app, &res.state.snapshot);
+    res.state.enforcement = state.enforcer.status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -53,7 +68,11 @@ pub fn delete_plan(
     state: State<'_, AppState>,
     plan: Plan,
 ) -> Result<PolicyMutationResult, String> {
-    let res = state.delete_plan(plan)?;
+    let mut res = state.delete_plan(plan)?;
+    state
+        .enforcer
+        .sync_with_snapshot(&app, &res.state.snapshot);
+    res.state.enforcement = state.enforcer.status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -65,7 +84,11 @@ pub fn update_settings(
     next: ProtectionSettings,
     previous: ProtectionSettings,
 ) -> Result<PolicyMutationResult, String> {
-    let res = state.update_settings(next, previous)?;
+    let mut res = state.update_settings(next, previous)?;
+    state
+        .enforcer
+        .sync_with_snapshot(&app, &res.state.snapshot);
+    res.state.enforcement = state.enforcer.status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -76,7 +99,11 @@ pub fn cancel_pending_change(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<PolicyMutationResult, String> {
-    let res = state.cancel_pending_change(&id)?;
+    let mut res = state.cancel_pending_change(&id)?;
+    state
+        .enforcer
+        .sync_with_snapshot(&app, &res.state.snapshot);
+    res.state.enforcement = state.enforcer.status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }
@@ -87,7 +114,11 @@ pub fn start_one_shot_timer(
     state: State<'_, AppState>,
     minutes: u32,
 ) -> Result<PolicyMutationResult, String> {
-    let res = state.start_one_shot_timer(minutes)?;
+    let mut res = state.start_one_shot_timer(minutes)?;
+    state
+        .enforcer
+        .sync_with_snapshot(&app, &res.state.snapshot);
+    res.state.enforcement = state.enforcer.status();
     sync_tray_tooltip(&app, &res.state);
     Ok(res)
 }

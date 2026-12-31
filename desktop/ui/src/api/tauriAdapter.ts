@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import type {
   BackendAdapter,
   BenchmarkReport,
+  DesktopAppCandidate,
   DesktopPolicyOverview,
   DiagnosticEntry,
   ExportFormat,
@@ -21,6 +22,10 @@ export const backend: BackendAdapter = {
 
   async getPolicyState(): Promise<DesktopPolicyOverview> {
     return invoke<DesktopPolicyOverview>('get_policy_state');
+  },
+
+  async listDesktopApps(): Promise<DesktopAppCandidate[]> {
+    return invoke<DesktopAppCandidate[]>('list_desktop_apps');
   },
 
   async reconcilePolicy(): Promise<DesktopPolicyOverview> {

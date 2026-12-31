@@ -8,7 +8,7 @@ test.beforeAll(() => {
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 });
 
-test('renders Persian RTL v0.1.0 screens in dark and light themes cleanly', async ({ page }) => {
+test('renders Persian RTL v0.2.0 screens in dark and light themes cleanly', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/');
 
@@ -22,11 +22,13 @@ test('renders Persian RTL v0.1.0 screens in dark and light themes cleanly', asyn
     fullPage: true,
   });
 
-  // Plans screen + open inline Plan Editor
+  // Plans screen + open inline Plan Editor with App Picker
   await page.getByRole('button', { name: /طرح‌های تمرکز/ }).click();
   await expect(page.getByText('خواب شبانه')).toBeVisible();
   await page.getByRole('button', { name: /ساخت طرح جدید/ }).click();
   await expect(page.getByRole('heading', { name: 'ساخت طرح تمرکز جدید' })).toBeVisible();
+  await page.getByRole('button', { name: 'برنامه‌های منتخب' }).click();
+  await expect(page.getByText('discord.exe').first()).toBeVisible();
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, '02-plans-and-editor-rtl.png'),
     fullPage: true,

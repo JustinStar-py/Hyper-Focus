@@ -82,7 +82,7 @@ jobs:
           npm run build:preview
           cp ../scripts/preview-server.mjs dist-preview/preview-server.mjs
           cat <<'EOF' > dist-preview/README-PREVIEW.txt
-          Hyper Focus Desktop v0.1.0 — Browser UI Preview (Demonstration Data Only)
+          Hyper Focus Desktop v0.2.0 — Browser UI Preview (Demonstration Data Only)
 
           Run locally with Node.js (zero third-party dependencies required):
             node preview-server.mjs
@@ -246,12 +246,12 @@ jobs:
             exit 1
           }
 
-          $setupDest = "release-out\setup\HyperFocus-Desktop-0.1.0-x64-setup.exe"
+          $setupDest = "release-out\setup\HyperFocus-Desktop-0.2.0-x64-setup.exe"
           Copy-Item -Force $nsisSetup.FullName $setupDest
 
           Copy-Item -Force $exePath "portable-staging\hyper-focus.exe"
           @"
-          Hyper Focus Desktop v0.1.0 (Windows x64 Portable)
+          Hyper Focus Desktop v0.2.0 (Windows x64 Portable)
 
           Requirements:
           - Windows 10 (22H2+ recommended) or Windows 11 x64
@@ -266,12 +266,13 @@ jobs:
           Storage:
           - Offline CRC32-verified JSON files in %LOCALAPPDATA%\HyperFocus
 
-          Note:
-          - Closing the dashboard destroys WebView2 while keeping the Rust scheduler and system tray running.
-          - Use the system tray menu "خروج کامل" to terminate the application completely.
+          Enforcement:
+          - Strict plans and one-shot timers enforce a native multi-monitor Win32 focus overlay
+            (Esc and Alt+F4 disabled, topmost re-asserted, Tray Exit locked while active).
+          - Selected-app plans minimize blocked windows via event-driven SetWinEventHook.
           "@ | Out-File -Encoding utf8 "portable-staging\README-PORTABLE.txt"
 
-          $portableZip = "release-out\portable\HyperFocus-Desktop-0.1.0-portable-x64.zip"
+          $portableZip = "release-out\portable\HyperFocus-Desktop-0.2.0-portable-x64.zip"
           Compress-Archive -Path "portable-staging\*" -DestinationPath $portableZip -Force
 
           $setupInfo = Get-Item $setupDest
@@ -283,12 +284,12 @@ jobs:
           $portableMb = [Math]::Round($portableInfo.Length / 1MB, 2)
 
           @"
-          $setupHash  HyperFocus-Desktop-0.1.0-x64-setup.exe
-          $portableHash  HyperFocus-Desktop-0.1.0-portable-x64.zip
+          $setupHash  HyperFocus-Desktop-0.2.0-x64-setup.exe
+          $portableHash  HyperFocus-Desktop-0.2.0-portable-x64.zip
 
           # Artifact Sizes:
-          # HyperFocus-Desktop-0.1.0-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
-          # HyperFocus-Desktop-0.1.0-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
+          # HyperFocus-Desktop-0.2.0-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
+          # HyperFocus-Desktop-0.2.0-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
           "@ | Out-File -Encoding utf8 "release-out\checksums\SHA256SUMS.txt"
 
           Write-Host "Setup size: $setupMb MB | Portable ZIP size: $portableMb MB"

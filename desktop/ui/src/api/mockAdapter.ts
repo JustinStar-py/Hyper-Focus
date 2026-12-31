@@ -3,6 +3,7 @@ import type {
   BenchmarkCycleSample,
   BenchmarkMilestones,
   BenchmarkReport,
+  DesktopAppCandidate,
   DesktopPolicyOverview,
   DiagnosticEntry,
   ExportFormat,
@@ -145,7 +146,7 @@ function buildPolicyOverview(): DesktopPolicyOverview {
   }
 
   return {
-    appVersion: '0.1.0',
+    appVersion: '0.2.0',
     isPreviewMock: true,
     plans: demoPlans.map((p) => ({ ...p, days: [...p.days], packages: [...p.packages] })),
     settings: { ...demoSettings },
@@ -192,6 +193,17 @@ function buildPolicyOverview(): DesktopPolicyOverview {
     failOpenProblem: null,
     storageDirLabel: '%LOCALAPPDATA%\\HyperFocus',
     ui: { ...demoUi },
+    enforcement: {
+      activeMode: timerActive ? 'strict_focus' : 'none',
+      strictLockActive: timerActive,
+      overlayVisible: timerActive,
+      enforcementHookActive: true,
+      systemEventsListening: true,
+      enforcedApps: [],
+      blockedAttemptsCount: 0,
+      lastBlockedApp: null,
+      trayExitLocked: timerActive,
+    },
   };
 }
 
@@ -303,7 +315,7 @@ function emptyMilestones(): BenchmarkMilestones {
 function makeIdleBenchmark(): BenchmarkReport {
   return {
     schemaVersion: 2,
-    appVersion: '0.1.0',
+    appVersion: '0.2.0',
     isPreviewMock: true,
     state: 'idle',
     plannedCycles: 50,
@@ -321,7 +333,7 @@ function makeIdleBenchmark(): BenchmarkReport {
 
 function buildDiagnostics(): ProcessDiagnostics {
   return {
-    appVersion: '0.1.0',
+    appVersion: '0.2.0',
     platform: 'browser-preview',
     isPreviewMock: true,
     launchedInBackground: false,
@@ -378,6 +390,18 @@ export const backend: BackendAdapter = {
 
   async getPolicyState(): Promise<DesktopPolicyOverview> {
     return buildPolicyOverview();
+  },
+
+  async listDesktopApps(): Promise<DesktopAppCandidate[]> {
+    return [
+      { executableName: 'chrome.exe', displayLabel: 'Google Chrome', source: 'running' },
+      { executableName: 'discord.exe', displayLabel: 'Discord', source: 'running' },
+      { executableName: 'telegram.exe', displayLabel: 'Telegram', source: 'installed' },
+      { executableName: 'steam.exe', displayLabel: 'Steam', source: 'installed' },
+      { executableName: 'spotify.exe', displayLabel: 'Spotify', source: 'suggested' },
+      { executableName: 'whatsapp.exe', displayLabel: 'WhatsApp', source: 'suggested' },
+      { executableName: 'firefox.exe', displayLabel: 'Firefox', source: 'suggested' },
+    ];
   },
 
   async reconcilePolicy(): Promise<DesktopPolicyOverview> {
@@ -765,7 +789,7 @@ export const backend: BackendAdapter = {
 
   async buildClipboardSummary(): Promise<string> {
     return [
-      'Hyper Focus Desktop v0.1.0 — Browser UI Preview (DEMONSTRATION DATA ONLY)',
+      'Hyper Focus Desktop v0.2.0 — Browser UI Preview (DEMONSTRATION DATA ONLY)',
       'Platform: browser-preview',
       `Demo plans: ${demoPlans.length}`,
       'Note: Real memory/WebView2/Win32 measurements require running the Windows binary.',

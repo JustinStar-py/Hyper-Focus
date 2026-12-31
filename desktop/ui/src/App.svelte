@@ -541,7 +541,7 @@
       </div>
       <div class="brand-text">
         <h1>هایپرفوکوس</h1>
-        <span class="version-tag">نسخه ۰.۱.۰</span>
+        <span class="version-tag">نسخه ۰.۲.۰</span>
       </div>
     </div>
 
@@ -852,9 +852,48 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h3>صفحه تمرکز بومی Win32 (داوطلبانه)</h3>
-          <span class="muted">مستقل از WebView2 · خروج فوری با Esc یا Alt+F4</span>
+          <h3>وضعیت اجرای واقعی سخت‌گیر (Win32 Enforcement)</h3>
+          <span
+            class="badge"
+            class:badge-danger={policy.enforcement.strictLockActive}
+            class:badge-warn={policy.enforcement.activeMode === 'app_block'}
+            class:badge-ok={policy.enforcement.enforcementHookActive && !policy.enforcement.strictLockActive}
+          >
+            {#if policy.enforcement.strictLockActive}
+              قفل تمام‌صفحه سخت‌گیر فعال
+            {:else if policy.enforcement.activeMode === 'app_block'}
+              مسدودسازی برنامه‌های منتخب فعال
+            {:else}
+              هوک‌های بومی آماده اجرا
+            {/if}
+          </span>
         </div>
+        <dl class="kv-list tabular">
+          <div>
+            <dt>هوک رویدادمحور پنجره فعال (<bdi dir="ltr" class="ltr-paren">SetWinEventHook</bdi>)</dt>
+            <dd>{policy.enforcement.enforcementHookActive ? 'فعال و آماده' : 'غیرفعال'}</dd>
+          </div>
+          <div>
+            <dt>
+              شنودگر تغییر ساعت و Sleep
+              <bdi dir="ltr" class="ltr-paren">(WM_TIMECHANGE / WM_POWERBROADCAST)</bdi>
+            </dt>
+            <dd>{policy.enforcement.systemEventsListening ? 'فعال' : 'غیرفعال'}</dd>
+          </div>
+          <div>
+            <dt>تعداد تلاش‌های مسدودشده در این نشست</dt>
+            <dd>
+              {toPersianDigits(policy.enforcement.blockedAttemptsCount)}
+              {#if policy.enforcement.lastBlockedApp}
+                · آخرین مورد: <code class="ltr-inline" dir="ltr">{policy.enforcement.lastBlockedApp}</code>
+              {/if}
+            </dd>
+          </div>
+          <div>
+            <dt>قفل خروج از سینی سیستم حین تمرکز سخت‌گیر</dt>
+            <dd>{policy.enforcement.trayExitLocked ? 'قفل فعال است' : 'آماده (قفل هنگام جلسه سخت‌گیر)'}</dd>
+          </div>
+        </dl>
         <div class="action-row">
           <button
             type="button"
@@ -863,7 +902,7 @@
             onclick={handleTriggerOverlay}
           >
             <Icon name="overlay" size={16} />
-            <span>{busyOverlay ? 'در حال نمایش...' : 'آزمایش صفحه تمرکز بومی'}</span>
+            <span>{busyOverlay ? 'در حال نمایش...' : 'آزمایش ۵ ثانیه‌ای صفحه تمرکز'}</span>
           </button>
           <button
             type="button"
@@ -1127,8 +1166,9 @@
             </div>
 
             <p class="footnote">
-              نکته ایمنی نسخه ۰.۱.۰: تایمر یک‌باره پس از شروع تا پایان زمان انتخابی قابل لغو نیست و
-              وضعیت آن در دیسک ذخیره می‌شود؛ در این نسخه هیچ برنامه‌ای به‌اجبار بسته نمی‌شود.
+              حالت سخت‌گیر نسخه ۰.۲.۰: با شروع تایمر یک‌باره، صفحه قفل تمام‌صفحه بومی Win32 بدون
+              دکمه بستن، بدون Esc و بدون Alt+F4 فوراً روی تمام مانیتورها فعال می‌شود و تا پایان کامل
+              زمان انتخابی باز می‌ماند.
             </p>
           </div>
         {/if}

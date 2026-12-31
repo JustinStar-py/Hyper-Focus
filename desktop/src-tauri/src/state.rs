@@ -1,7 +1,8 @@
+use crate::enforcer::EnforcementEngine;
 use crate::scheduler::BoundaryScheduler;
 use hyperfocus_core::{
     evaluate_targets, format_diagnostics_summary, BenchmarkReport, BenchmarkState, ChangeOutcome,
-    DiagnosticEntry, DiagnosticRingBuffer, ForegroundAppInfo, MemoryMeasurement,
+    DiagnosticEntry, DiagnosticRingBuffer, EnforcementStatus, ForegroundAppInfo, MemoryMeasurement,
     OverlayExperimentResult, Plan, PolicyCoordinator, ProcessDiagnostics, ProtectionSettings,
     ProtectionSnapshot, TargetInputs, APP_VERSION,
 };
@@ -31,6 +32,7 @@ pub struct DesktopPolicyOverview {
     pub fail_open_problem: Option<String>,
     pub storage_dir_label: String,
     pub ui: UiPreferences,
+    pub enforcement: EnforcementStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +70,7 @@ pub struct AppState {
     pub policy: Mutex<PolicyCoordinator>,
     pub ui_prefs: Mutex<UiPreferences>,
     pub scheduler: Arc<BoundaryScheduler>,
+    pub enforcer: Arc<EnforcementEngine>,
     pub _instance_lock: Option<SingleInstanceLock>,
 }
 
@@ -105,9 +108,9 @@ impl AppState {
             "INFO",
             "lifecycle",
             if launched_in_background {
-                "راه‌اندازی نسخه ۰.۱.۰ در حالت پس‌زمینه (--background) بدون ساخت WebView2 انجام شد."
+                "راه‌اندازی نسخه ۰.۲.۰ در حالت پس‌زمینه (--background) بدون ساخت WebView2 انجام شد."
             } else {
-                "راه‌اندازی نسخه ۰.۱.۰ در حالت عادی انجام شد."
+                "راه‌اندازی نسخه ۰.۲.۰ در حالت عادی انجام شد."
             },
         );
 
@@ -168,6 +171,7 @@ impl AppState {
             policy: Mutex::new(coordinator),
             ui_prefs: Mutex::new(ui_prefs),
             scheduler: BoundaryScheduler::new(),
+            enforcer: EnforcementEngine::new(),
             _instance_lock: instance_lock,
         }
     }
@@ -234,6 +238,7 @@ impl AppState {
             fail_open_problem: coord.fail_open_problem(),
             storage_dir_label: self.storage.sanitized_dir_label(),
             ui,
+            enforcement: self.enforcer.status(),
         }
     }
 
@@ -643,6 +648,7 @@ impl AppState {
         self.explicit_exit.store(true, Ordering::SeqCst);
         self.benchmark_cancel.store(true, Ordering::SeqCst);
         self.scheduler.stop();
+        self.enforcer.stop_all();
         self.foreground_monitor.stop();
         self.log(
             "INFO",

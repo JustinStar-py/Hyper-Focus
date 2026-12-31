@@ -4,6 +4,7 @@ pub mod clock;
 pub mod coordinator;
 pub mod crc32;
 pub mod diagnostics;
+pub mod enforcement;
 pub mod envelope;
 pub mod pending;
 pub mod plan;
@@ -22,6 +23,10 @@ pub use coordinator::{
 };
 pub use crc32::crc32_ieee;
 pub use diagnostics::*;
+pub use enforcement::{
+    is_protected_windows_executable, AppCandidateSource, DesktopAppCandidate, EnforcementMode,
+    EnforcementStatus,
+};
 pub use envelope::{DecodedPolicyDocument, PolicyEnvelope, POLICY_ENVELOPE_SCHEMA_VERSION};
 pub use pending::{PendingApplyResult, PendingChange};
 pub use plan::{
