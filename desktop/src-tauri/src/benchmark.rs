@@ -71,10 +71,11 @@ pub fn start_cycle_benchmark(
 
     let initial_snapshot = state.snapshot_benchmark();
 
+    let runner_app = app.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("hf-benchmark-runner".to_string())
         .spawn(move || {
-            run_benchmark_loop(&app, config);
+            run_benchmark_loop(&runner_app, config);
         })
     {
         state.benchmark_running.store(false, Ordering::SeqCst);

@@ -184,7 +184,7 @@ pub async fn export_report(
     let safe_file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .map(|s| s.to_string());
+        .map(str::to_string);
 
     app.state::<AppState>().log(
         "INFO",

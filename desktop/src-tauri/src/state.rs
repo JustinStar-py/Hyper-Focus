@@ -154,7 +154,7 @@ impl AppState {
         while start.elapsed() < window {
             if self.dashboard_open.load(Ordering::SeqCst)
                 || self.explicit_exit.load(Ordering::SeqCst)
-                || self.benchmark_cancel.load(Ordering::SeqCst)
+                || (!abort_on_benchmark && self.benchmark_cancel.load(Ordering::SeqCst))
                 || (abort_on_benchmark && self.benchmark_running.load(Ordering::SeqCst))
             {
                 return None;

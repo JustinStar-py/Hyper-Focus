@@ -16,17 +16,17 @@ use tauri::{Manager, RunEvent};
 /// Handles the short-lived out-of-process `--internal-save-dialog <csv|json> <default_name>`
 /// invocation before acquiring the single-instance lock or initializing Tauri.
 fn maybe_run_internal_save_dialog(args: &[String]) -> bool {
-    if args.get(1).map(|s| s.as_str()) != Some("--internal-save-dialog") {
+    if args.get(1).map(String::as_str) != Some("--internal-save-dialog") {
         return false;
     }
-    let format = match args.get(2).map(|s| s.as_str()) {
+    let format = match args.get(2).map(String::as_str) {
         Some("csv") => ExportFormat::Csv,
         Some("json") => ExportFormat::Json,
         _ => std::process::exit(2),
     };
     let default_name = args
         .get(3)
-        .map(|s| s.as_str())
+        .map(String::as_str)
         .unwrap_or("hyperfocus-poc-benchmark.json");
 
     match pick_save_report_path_in_process(format, default_name) {
