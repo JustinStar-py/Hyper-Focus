@@ -1,16 +1,45 @@
+use crate::scheduler::BoundaryScheduler;
 use hyperfocus_core::{
-    evaluate_targets, format_diagnostics_summary, BenchmarkReport, BenchmarkState, DiagnosticEntry,
-    DiagnosticRingBuffer, ForegroundAppInfo, MemoryMeasurement, OverlayExperimentResult,
-    ProcessDiagnostics, TargetInputs, APP_VERSION,
+    evaluate_targets, format_diagnostics_summary, BenchmarkReport, BenchmarkState, ChangeOutcome,
+    DiagnosticEntry, DiagnosticRingBuffer, ForegroundAppInfo, MemoryMeasurement,
+    OverlayExperimentResult, Plan, PolicyCoordinator, ProcessDiagnostics, ProtectionSettings,
+    ProtectionSnapshot, TargetInputs, APP_VERSION,
 };
+use hyperfocus_storage::{PersistedRuntime, PolicyStorage, UiPreferences};
 use hyperfocus_win32::{
-    platform_label, sample_host_and_owned_webview2, CpuUsageSampler, ForegroundMonitor,
-    HostMetricsSample, SingleInstanceLock, WebView2MetricsSample,
+    current_clock_reading, platform_label, sample_host_and_owned_webview2, CpuUsageSampler,
+    ForegroundMonitor, HostMetricsSample, SingleInstanceLock, WebView2MetricsSample,
 };
-use std::collections::HashSet;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPolicyOverview {
+    pub app_version: String,
+    pub is_preview_mock: bool,
+    pub plans: Vec<Plan>,
+    pub settings: ProtectionSettings,
+    pub snapshot: ProtectionSnapshot,
+    pub plan_edit_lock_reasons: BTreeMap<String, String>,
+    pub timer_duration_ms: i64,
+    pub clock_offset_ms: i64,
+    pub load_problem: Option<String>,
+    pub fail_open_problem: Option<String>,
+    pub storage_dir_label: String,
+    pub ui: UiPreferences,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyMutationResult {
+    pub outcome: ChangeOutcome,
+    pub message_fa: String,
+    pub state: DesktopPolicyOverview,
+}
 
 pub struct AppState {
     pub started_at: Instant,
@@ -22,6 +51,7 @@ pub struct AppState {
     pub dashboard_open_count: AtomicU64,
     pub dashboard_close_count: AtomicU64,
     pub benchmark_cancel: AtomicBool,
+    pub id_counter: AtomicU64,
     pub initial_tray_memory: Mutex<Option<MemoryMeasurement>>,
     pub last_closed_host_memory: Mutex<Option<MemoryMeasurement>>,
     pub last_dashboard_creation_ms: Mutex<Option<f64>>,
@@ -34,13 +64,16 @@ pub struct AppState {
     pub current_foreground: Mutex<Option<ForegroundAppInfo>>,
     pub benchmark_report: Mutex<BenchmarkReport>,
     pub logs: Mutex<DiagnosticRingBuffer>,
+    pub storage: PolicyStorage,
+    pub policy: Mutex<PolicyCoordinator>,
+    pub ui_prefs: Mutex<UiPreferences>,
+    pub scheduler: Arc<BoundaryScheduler>,
     pub _instance_lock: Option<SingleInstanceLock>,
 }
 
 impl AppState {
     pub fn new(launched_in_background: bool, instance_lock: Option<SingleInstanceLock>) -> Self {
         let mut cpu_sampler = CpuUsageSampler::default();
-        // Prime initial CPU baseline so the next sample can compute a real delta.
         let _ = cpu_sampler.sample();
 
         let (initial_host, _) = sample_host_and_owned_webview2(&[]);
@@ -50,17 +83,58 @@ impl AppState {
             None
         };
 
+        let storage = PolicyStorage::open_default();
+        let repo_state = storage.load_policy();
+        let persisted_rt = storage.load_runtime();
+        let ui_prefs = persisted_rt.ui.clone().normalized();
+        let mut coordinator =
+            PolicyCoordinator::new(repo_state.clone(), persisted_rt.to_clock_and_timer());
+
         let mut logs = DiagnosticRingBuffer::new();
+        for old_entry in storage.load_diagnostics() {
+            logs.push(
+                old_entry.uptime_ms,
+                old_entry.level,
+                old_entry.category,
+                old_entry.message,
+            );
+        }
+
         logs.push(
             0,
             "INFO",
             "lifecycle",
             if launched_in_background {
-                "راه‌اندازی در حالت پس‌زمینه (--background) بدون ساخت WebView2 انجام شد."
+                "راه‌اندازی نسخه ۰.۱.۰ در حالت پس‌زمینه (--background) بدون ساخت WebView2 انجام شد."
             } else {
-                "راه‌اندازی برنامه در حالت عادی انجام شد."
+                "راه‌اندازی نسخه ۰.۱.۰ در حالت عادی انجام شد."
             },
         );
+
+        if let Some(problem) = &repo_state.load_problem {
+            logs.push(0, "WARN", "storage", problem.clone());
+        }
+
+        // Perform initial reconciliation on startup (recovers timer / applies due pending requests).
+        let startup_rec = coordinator.reconcile(current_clock_reading());
+        if startup_rec.policy_dirty {
+            let _ = storage.save_policy(
+                &coordinator.repo.plans,
+                &coordinator.repo.settings,
+                &coordinator.repo.pending,
+                false,
+            );
+        }
+        if startup_rec.runtime_dirty {
+            let _ = storage.save_runtime(&PersistedRuntime {
+                clock_state: coordinator.runtime.clock_state,
+                timer: coordinator.runtime.timer,
+                ui: ui_prefs.clone(),
+            });
+        }
+        if let Some(detail) = startup_rec.newly_suspect_detail {
+            logs.push(0, "WARN", "clock", format!("ناهماهنگی ساعت شناسایی شد: {detail}"));
+        }
 
         Self {
             started_at: Instant::now(),
@@ -72,6 +146,7 @@ impl AppState {
             dashboard_open_count: AtomicU64::new(0),
             dashboard_close_count: AtomicU64::new(0),
             benchmark_cancel: AtomicBool::new(false),
+            id_counter: AtomicU64::new(1),
             initial_tray_memory: Mutex::new(initial_tray_memory),
             last_closed_host_memory: Mutex::new(None),
             last_dashboard_creation_ms: Mutex::new(None),
@@ -84,6 +159,10 @@ impl AppState {
             current_foreground: Mutex::new(None),
             benchmark_report: Mutex::new(BenchmarkReport::idle()),
             logs: Mutex::new(logs),
+            storage,
+            policy: Mutex::new(coordinator),
+            ui_prefs: Mutex::new(ui_prefs),
+            scheduler: BoundaryScheduler::new(),
             _instance_lock: instance_lock,
         }
     }
@@ -92,10 +171,21 @@ impl AppState {
         self.started_at.elapsed().as_millis() as u64
     }
 
+    pub fn next_id(&self, prefix: &str) -> String {
+        let seq = self.id_counter.fetch_add(1, Ordering::Relaxed);
+        let wall = current_clock_reading().wall_ms.max(0);
+        format!("{prefix}-{wall}-{seq}")
+    }
+
     pub fn log(&self, level: &str, category: &str, message: impl Into<String>) {
         if let Ok(mut ring) = self.logs.lock() {
             ring.push(self.uptime_ms(), level, category, message);
         }
+    }
+
+    pub fn persist_diagnostics(&self) {
+        let entries = self.snapshot_logs();
+        let _ = self.storage.save_diagnostics(&entries);
     }
 
     pub fn snapshot_logs(&self) -> Vec<DiagnosticEntry> {
@@ -107,6 +197,294 @@ impl AppState {
             .lock()
             .map(|r| r.clone())
             .unwrap_or_else(|_| BenchmarkReport::idle())
+    }
+
+    fn build_policy_overview(
+        &self,
+        coord: &PolicyCoordinator,
+        snapshot: ProtectionSnapshot,
+    ) -> DesktopPolicyOverview {
+        let mut lock_reasons = BTreeMap::new();
+        for plan in &coord.repo.plans {
+            if let Some(reason) = snapshot.plan_edit_lock_reason(&plan.id, Some(&plan.name)) {
+                lock_reasons.insert(plan.id.clone(), reason.describe());
+            }
+        }
+        let ui = self
+            .ui_prefs
+            .lock()
+            .map(|u| u.clone())
+            .unwrap_or_default();
+        let clock_offset_ms = coord
+            .runtime
+            .clock_state
+            .effective_offset(current_clock_reading().elapsed_ms, -1);
+
+        DesktopPolicyOverview {
+            app_version: APP_VERSION.to_string(),
+            is_preview_mock: false,
+            plans: coord.repo.plans.clone(),
+            settings: coord.repo.settings.clone(),
+            snapshot,
+            plan_edit_lock_reasons: lock_reasons,
+            timer_duration_ms: coord.runtime.timer.map(|t| t.duration).unwrap_or(0),
+            clock_offset_ms,
+            load_problem: coord.repo.load_problem.clone(),
+            fail_open_problem: coord.fail_open_problem(),
+            storage_dir_label: self.storage.sanitized_dir_label(),
+            ui,
+        }
+    }
+
+    fn persist_runtime_from(&self, coord: &PolicyCoordinator) {
+        let ui = self
+            .ui_prefs
+            .lock()
+            .map(|u| u.clone())
+            .unwrap_or_default();
+        let _ = self.storage.save_runtime(&PersistedRuntime {
+            clock_state: coord.runtime.clock_state,
+            timer: coord.runtime.timer,
+            ui,
+        });
+    }
+
+    pub fn collect_policy_overview(&self) -> DesktopPolicyOverview {
+        let clock = current_clock_reading();
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let (snap, runtime_dirty, newly_suspect) = coord.evaluate_snapshot(clock, false);
+        if runtime_dirty {
+            self.persist_runtime_from(&coord);
+        }
+        if let Some(detail) = newly_suspect {
+            self.log("WARN", "clock", format!("ناهماهنگی ساعت شناسایی شد: {detail}"));
+        }
+        self.build_policy_overview(&coord, snap)
+    }
+
+    pub fn reconcile_policy(&self, reason: &str) -> DesktopPolicyOverview {
+        let clock = current_clock_reading();
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let prev_plans = coord.repo.plans.clone();
+        let rec = coord.reconcile(clock);
+        if rec.policy_dirty {
+            let plans_changed = coord.repo.plans != prev_plans;
+            if let Err(err) = self.storage.save_policy(
+                &coord.repo.plans,
+                &coord.repo.settings,
+                &coord.repo.pending,
+                plans_changed,
+            ) {
+                self.log("ERROR", "storage", err);
+            }
+        }
+        if rec.runtime_dirty {
+            self.persist_runtime_from(&coord);
+        }
+        if !rec.pending_result.applied.is_empty() || !rec.pending_result.dropped.is_empty() {
+            self.log(
+                "INFO",
+                "pending",
+                format!(
+                    "درخواست‌های در انتظار ({reason}): {} اعمال شد، {} منقضی/رد شد.",
+                    rec.pending_result.applied.len(),
+                    rec.pending_result.dropped.len()
+                ),
+            );
+            self.persist_diagnostics();
+        }
+        if let Some(detail) = rec.newly_suspect_detail {
+            self.log("WARN", "clock", format!("ناهماهنگی ساعت شناسایی شد: {detail}"));
+            self.persist_diagnostics();
+        }
+        self.build_policy_overview(&coord, rec.snapshot)
+    }
+
+    pub fn save_plan(
+        &self,
+        mut plan: Plan,
+        original: Option<Plan>,
+    ) -> Result<PolicyMutationResult, String> {
+        if plan.id.trim().is_empty() {
+            plan.id = self.next_id("plan");
+        }
+        let clock = current_clock_reading();
+        let pending_id = self.next_id("req");
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let prev_plans = coord.repo.plans.clone();
+        let (outcome, rec) = coord.save_plan(plan.clone(), original.as_ref(), clock, pending_id)?;
+        let plans_changed = coord.repo.plans != prev_plans;
+        self.storage.save_policy(
+            &coord.repo.plans,
+            &coord.repo.settings,
+            &coord.repo.pending,
+            plans_changed,
+        )?;
+        self.persist_runtime_from(&coord);
+        let overview = self.build_policy_overview(&coord, rec.snapshot);
+        drop(coord);
+
+        self.scheduler.notify();
+        let msg = match outcome {
+            ChangeOutcome::Applied => format!("طرح «{}» با موفقیت ذخیره شد.", plan.name),
+            ChangeOutcome::Requested => format!(
+                "درخواست کاهش سخت‌گیری برای «{}» ثبت شد و پس از ۶ ساعت در پنجره آزاد اعمال می‌شود.",
+                plan.name
+            ),
+            ChangeOutcome::Partial => format!("بخش سخت‌گیرانه طرح «{}» اعمال شد و بخش کاهش در صف ۶ ساعته قرار گرفت.", plan.name),
+        };
+        self.log("INFO", "policy", &msg);
+        self.persist_diagnostics();
+        Ok(PolicyMutationResult {
+            outcome,
+            message_fa: msg,
+            state: overview,
+        })
+    }
+
+    pub fn delete_plan(&self, plan: Plan) -> Result<PolicyMutationResult, String> {
+        let clock = current_clock_reading();
+        let pending_id = self.next_id("req");
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let prev_plans = coord.repo.plans.clone();
+        let (outcome, rec) = coord.delete_plan(&plan, clock, pending_id)?;
+        let plans_changed = coord.repo.plans != prev_plans;
+        self.storage.save_policy(
+            &coord.repo.plans,
+            &coord.repo.settings,
+            &coord.repo.pending,
+            plans_changed,
+        )?;
+        self.persist_runtime_from(&coord);
+        let overview = self.build_policy_overview(&coord, rec.snapshot);
+        drop(coord);
+
+        self.scheduler.notify();
+        let msg = match outcome {
+            ChangeOutcome::Applied => format!("طرح «{}» حذف شد.", plan.name),
+            ChangeOutcome::Requested | ChangeOutcome::Partial => format!(
+                "درخواست حذف طرح سخت‌گیر «{}» ثبت شد و پس از ۶ ساعت اعمال می‌شود.",
+                plan.name
+            ),
+        };
+        self.log("INFO", "policy", &msg);
+        self.persist_diagnostics();
+        Ok(PolicyMutationResult {
+            outcome,
+            message_fa: msg,
+            state: overview,
+        })
+    }
+
+    pub fn update_settings(
+        &self,
+        next: ProtectionSettings,
+        previous: ProtectionSettings,
+    ) -> Result<PolicyMutationResult, String> {
+        let clock = current_clock_reading();
+        let pending_id = self.next_id("req");
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let (outcome, rec) = coord.update_settings(next, &previous, clock, pending_id)?;
+        self.storage.save_policy(
+            &coord.repo.plans,
+            &coord.repo.settings,
+            &coord.repo.pending,
+            false,
+        )?;
+        self.persist_runtime_from(&coord);
+        let overview = self.build_policy_overview(&coord, rec.snapshot);
+        drop(coord);
+
+        self.scheduler.notify();
+        let msg = match outcome {
+            ChangeOutcome::Applied => "تنظیمات محافظت ذخیره شد.".to_string(),
+            ChangeOutcome::Requested => {
+                "درخواست کاهش سخت‌گیری تنظیمات ثبت شد و پس از ۶ ساعت اعمال می‌شود.".to_string()
+            }
+            ChangeOutcome::Partial => {
+                "بخش سخت‌گیرانه تنظیمات فوراً اعمال شد و بخش کاهش در صف ۶ ساعته قرار گرفت."
+                    .to_string()
+            }
+        };
+        self.log("INFO", "settings", &msg);
+        self.persist_diagnostics();
+        Ok(PolicyMutationResult {
+            outcome,
+            message_fa: msg,
+            state: overview,
+        })
+    }
+
+    pub fn cancel_pending_change(&self, id: &str) -> Result<PolicyMutationResult, String> {
+        let clock = current_clock_reading();
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let (removed, rec) = coord.cancel_pending(id, clock);
+        if removed {
+            self.storage.save_policy(
+                &coord.repo.plans,
+                &coord.repo.settings,
+                &coord.repo.pending,
+                false,
+            )?;
+            self.persist_runtime_from(&coord);
+        }
+        let overview = self.build_policy_overview(&coord, rec.snapshot);
+        drop(coord);
+
+        self.scheduler.notify();
+        let msg = if removed {
+            "درخواست کاهش سخت‌گیری لغو شد."
+        } else {
+            "درخواست موردنظر یافت نشد یا قبلاً اعمال شده است."
+        }
+        .to_string();
+        if removed {
+            self.log("INFO", "pending", &msg);
+            self.persist_diagnostics();
+        }
+        Ok(PolicyMutationResult {
+            outcome: ChangeOutcome::Applied,
+            message_fa: msg,
+            state: overview,
+        })
+    }
+
+    pub fn start_one_shot_timer(&self, minutes: u32) -> Result<PolicyMutationResult, String> {
+        let clock = current_clock_reading();
+        let mut coord = self.policy.lock().expect("policy lock poisoned");
+        let rec = coord.start_timer(minutes, clock)?;
+        self.persist_runtime_from(&coord);
+        let overview = self.build_policy_overview(&coord, rec.snapshot);
+        drop(coord);
+
+        self.scheduler.notify();
+        let msg = format!("تایمر تمرکز یک‌باره به مدت {minutes} دقیقه آغاز شد.");
+        self.log("INFO", "timer", &msg);
+        self.persist_diagnostics();
+        Ok(PolicyMutationResult {
+            outcome: ChangeOutcome::Applied,
+            message_fa: msg,
+            state: overview,
+        })
+    }
+
+    pub fn set_ui_preferences(
+        &self,
+        theme_mode: String,
+        reduced_motion: bool,
+    ) -> Result<DesktopPolicyOverview, String> {
+        let normalized = UiPreferences {
+            theme_mode,
+            reduced_motion,
+        }
+        .normalized();
+        if let Ok(mut guard) = self.ui_prefs.lock() {
+            *guard = normalized;
+        }
+        let coord = self.policy.lock().expect("policy lock poisoned");
+        self.persist_runtime_from(&coord);
+        drop(coord);
+        Ok(self.collect_policy_overview())
     }
 
     /// Samples host and owned WebView2 processes while tracking previously seen WebView2 PIDs
@@ -256,11 +634,13 @@ impl AppState {
     pub fn prepare_shutdown(&self) {
         self.explicit_exit.store(true, Ordering::SeqCst);
         self.benchmark_cancel.store(true, Ordering::SeqCst);
+        self.scheduler.stop();
         self.foreground_monitor.stop();
         self.log(
             "INFO",
             "lifecycle",
             "درخواست خروج کامل دریافت و منابع آزاد شدند.",
         );
+        self.persist_diagnostics();
     }
 }

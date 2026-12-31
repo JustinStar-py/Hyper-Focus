@@ -1,6 +1,7 @@
 mod benchmark;
 mod commands;
 mod lifecycle;
+mod scheduler;
 mod state;
 mod tray;
 
@@ -52,7 +53,6 @@ pub fn run() {
     let instance_lock = match SingleInstanceLock::acquire() {
         Ok(Some(lock)) => Some(lock),
         Ok(None) => {
-            // Another instance is already running; exit cleanly without spawning duplicate tray/process.
             return;
         }
         Err(_) => None,
@@ -63,6 +63,14 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
+            commands::get_policy_state,
+            commands::reconcile_policy,
+            commands::save_plan,
+            commands::delete_plan,
+            commands::update_settings,
+            commands::cancel_pending_change,
+            commands::start_one_shot_timer,
+            commands::set_ui_preferences,
             commands::get_diagnostics,
             commands::run_memory_probe,
             commands::set_foreground_monitoring,
@@ -77,8 +85,11 @@ pub fn run() {
         .setup(move |app| {
             setup_tray(app)?;
 
-            // When launched with --background, start directly in tray-only mode
-            // without creating any WebView2 window, and take one bounded startup idle CPU sample.
+            // Start the event-driven next-boundary scheduler (0% CPU when idle).
+            app.state::<AppState>()
+                .scheduler
+                .start(app.handle().clone());
+
             if launched_in_background {
                 let handle = app.handle().clone();
                 std::thread::Builder::new()
@@ -103,13 +114,13 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Hyper Focus Desktop PoC");
+        .expect("error while building Hyper Focus Desktop");
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
             let state = app_handle.state::<AppState>();
             if !state.explicit_exit.load(Ordering::SeqCst) {
-                // Keep Rust host and tray alive when the dashboard window is destroyed.
+                // Keep Rust host, policy scheduler, and tray alive when the dashboard window closes.
                 api.prevent_exit();
             } else {
                 state.prepare_shutdown();

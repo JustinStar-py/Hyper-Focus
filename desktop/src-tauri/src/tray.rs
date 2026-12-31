@@ -1,19 +1,51 @@
 use crate::lifecycle::open_or_focus_dashboard;
-use crate::state::AppState;
+use crate::state::{AppState, DesktopPolicyOverview};
+use hyperfocus_core::to_persian_digits;
 use hyperfocus_win32::run_focus_overlay_experiment;
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, Emitter, Manager};
+use tauri::{App, AppHandle, Emitter, Manager};
 
+pub const TRAY_ID: &str = "hyperfocus-tray";
 pub const MENU_OPEN: &str = "open_dashboard";
+pub const MENU_PLANS: &str = "open_plans";
+pub const MENU_TIMER: &str = "open_timer";
 pub const MENU_STATUS: &str = "show_status";
 pub const MENU_OVERLAY: &str = "test_overlay";
 pub const MENU_CANCEL_BENCHMARK: &str = "cancel_benchmark";
 pub const MENU_EXIT: &str = "exit_app";
 
+pub fn sync_tray_tooltip(app: &AppHandle, overview: &DesktopPolicyOverview) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let s = &overview.snapshot;
+    let tooltip = if s.timer_active {
+        let mins = (s.timer_remaining_ms + 59_999) / 60_000;
+        format!(
+            "هایپرفوکوس — تایمر تمرکز ({} دقیقه باقی‌مانده)",
+            to_persian_digits(&mins.to_string())
+        )
+    } else if !s.active_plans.is_empty() {
+        format!(
+            "هایپرفوکوس — {} طرح فعال",
+            to_persian_digits(&s.active_plans.len().to_string())
+        )
+    } else if s.guard_active || s.lock_hours_guard_active {
+        "هایپرفوکوس — در دوره گارد".to_string()
+    } else if s.settings.master_enabled {
+        "هایپرفوکوس — محافظت آماده (نسخه ۰.۱.۰)".to_string()
+    } else {
+        "هایپرفوکوس — غیرفعال (نسخه ۰.۱.۰)".to_string()
+    };
+    let _ = tray.set_tooltip(Some(&tooltip));
+}
+
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, MENU_OPEN, "باز کردن هایپرفوکوس", true, None::<&str>)?;
+    let plans_item = MenuItem::with_id(app, MENU_PLANS, "طرح‌های تمرکز", true, None::<&str>)?;
+    let timer_item = MenuItem::with_id(app, MENU_TIMER, "تایمر تمرکز", true, None::<&str>)?;
     let status_item = MenuItem::with_id(app, MENU_STATUS, "نمایش وضعیت", true, None::<&str>)?;
     let overlay_item =
         MenuItem::with_id(app, MENU_OVERLAY, "آزمایش صفحه تمرکز", true, None::<&str>)?;
@@ -30,6 +62,8 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         app,
         &[
             &open_item,
+            &plans_item,
+            &timer_item,
             &status_item,
             &overlay_item,
             &cancel_bench_item,
@@ -37,8 +71,8 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         ],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("hyperfocus-tray")
-        .tooltip("هایپرفوکوس — نسخه آزمایشی ۰.۰.۲")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("هایپرفوکوس — نسخه ۰.۱.۰")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -60,13 +94,22 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                     app.state::<AppState>().log("ERROR", "tray", err);
                 }
             }
+            MENU_PLANS => {
+                if let Err(err) = open_or_focus_dashboard(app, Some("plans")) {
+                    app.state::<AppState>().log("ERROR", "tray", err);
+                }
+            }
+            MENU_TIMER => {
+                if let Err(err) = open_or_focus_dashboard(app, Some("timer")) {
+                    app.state::<AppState>().log("ERROR", "tray", err);
+                }
+            }
             MENU_STATUS => {
-                if let Err(err) = open_or_focus_dashboard(app, Some("status")) {
+                if let Err(err) = open_or_focus_dashboard(app, Some("overview")) {
                     app.state::<AppState>().log("ERROR", "tray", err);
                 }
             }
             MENU_OVERLAY => {
-                // Works completely independently of WebView2 even when 0 windows are open.
                 let app_handle = app.clone();
                 std::thread::Builder::new()
                     .name("hf-tray-overlay".to_string())

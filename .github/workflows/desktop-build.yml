@@ -1,4 +1,4 @@
-name: Build Hyper Focus Desktop (PoC)
+name: Build Hyper Focus Desktop
 
 on:
   workflow_dispatch:
@@ -7,10 +7,12 @@ on:
       - '**'
     paths:
       - 'desktop/**'
+      - 'spec/**'
       - '.github/workflows/desktop-build.yml'
   pull_request:
     paths:
       - 'desktop/**'
+      - 'spec/**'
       - '.github/workflows/desktop-build.yml'
 
 permissions:
@@ -80,7 +82,7 @@ jobs:
           npm run build:preview
           cp ../scripts/preview-server.mjs dist-preview/preview-server.mjs
           cat <<'EOF' > dist-preview/README-PREVIEW.txt
-          Hyper Focus Desktop v0.0.2 — Browser UI Preview (Demonstration Data Only)
+          Hyper Focus Desktop v0.1.0 — Browser UI Preview (Demonstration Data Only)
 
           Run locally with Node.js (zero third-party dependencies required):
             node preview-server.mjs
@@ -143,17 +145,17 @@ jobs:
         working-directory: desktop
         run: cargo fmt --all -- --check
 
-      - name: Cargo check (core + win32 stubs)
+      - name: Cargo check (core + storage + win32 stubs)
         working-directory: desktop
-        run: cargo check --locked -p hyperfocus-core -p hyperfocus-win32 --all-targets
+        run: cargo check --locked -p hyperfocus-core -p hyperfocus-storage -p hyperfocus-win32 --all-targets
 
-      - name: Clippy lint (core + win32 stubs)
+      - name: Clippy lint (core + storage + win32 stubs)
         working-directory: desktop
-        run: cargo clippy --locked -p hyperfocus-core -p hyperfocus-win32 --all-targets -- -D warnings
+        run: cargo clippy --locked -p hyperfocus-core -p hyperfocus-storage -p hyperfocus-win32 --all-targets -- -D warnings
 
-      - name: Run Rust core unit tests
+      - name: Run Rust core, conformance vectors, and storage tests
         working-directory: desktop
-        run: cargo test --locked -p hyperfocus-core -p hyperfocus-win32
+        run: cargo test --locked -p hyperfocus-core -p hyperfocus-storage -p hyperfocus-win32
 
   windows-build:
     name: Windows x64 Checks, Release Build, NSIS & Portable
@@ -244,12 +246,12 @@ jobs:
             exit 1
           }
 
-          $setupDest = "release-out\setup\HyperFocus-Desktop-0.0.2-x64-setup.exe"
+          $setupDest = "release-out\setup\HyperFocus-Desktop-0.1.0-x64-setup.exe"
           Copy-Item -Force $nsisSetup.FullName $setupDest
 
           Copy-Item -Force $exePath "portable-staging\hyper-focus.exe"
           @"
-          Hyper Focus Desktop v0.0.2 (Proof of Concept — Portable Windows x64)
+          Hyper Focus Desktop v0.1.0 (Windows x64 Portable)
 
           Requirements:
           - Windows 10 (22H2+ recommended) or Windows 11 x64
@@ -261,12 +263,15 @@ jobs:
           - Tray-only background launch (zero WebView2 at startup):
               hyper-focus.exe --background
 
+          Storage:
+          - Offline CRC32-verified JSON files in %LOCALAPPDATA%\HyperFocus
+
           Note:
-          - Closing the dashboard destroys WebView2 while keeping the Rust backend and system tray running.
+          - Closing the dashboard destroys WebView2 while keeping the Rust scheduler and system tray running.
           - Use the system tray menu "خروج کامل" to terminate the application completely.
           "@ | Out-File -Encoding utf8 "portable-staging\README-PORTABLE.txt"
 
-          $portableZip = "release-out\portable\HyperFocus-Desktop-0.0.2-portable-x64.zip"
+          $portableZip = "release-out\portable\HyperFocus-Desktop-0.1.0-portable-x64.zip"
           Compress-Archive -Path "portable-staging\*" -DestinationPath $portableZip -Force
 
           $setupInfo = Get-Item $setupDest
@@ -278,12 +283,12 @@ jobs:
           $portableMb = [Math]::Round($portableInfo.Length / 1MB, 2)
 
           @"
-          $setupHash  HyperFocus-Desktop-0.0.2-x64-setup.exe
-          $portableHash  HyperFocus-Desktop-0.0.2-portable-x64.zip
+          $setupHash  HyperFocus-Desktop-0.1.0-x64-setup.exe
+          $portableHash  HyperFocus-Desktop-0.1.0-portable-x64.zip
 
           # Artifact Sizes:
-          # HyperFocus-Desktop-0.0.2-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
-          # HyperFocus-Desktop-0.0.2-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
+          # HyperFocus-Desktop-0.1.0-x64-setup.exe: $($setupInfo.Length) bytes ($setupMb MB)
+          # HyperFocus-Desktop-0.1.0-portable-x64.zip: $($portableInfo.Length) bytes ($portableMb MB)
           "@ | Out-File -Encoding utf8 "release-out\checksums\SHA256SUMS.txt"
 
           Write-Host "Setup size: $setupMb MB | Portable ZIP size: $portableMb MB"

@@ -146,7 +146,130 @@ export interface ExportReportResult {
   bytesWritten: number | null;
 }
 
+// ---------------- Domain & Policy Types (v0.1.0 — Shared with Android) ----------------
+
+export type PlanType = 'PHONE_LOCK' | 'APP_LOCK';
+export type PlanState = 'OFF' | 'SCHEDULED' | 'GUARD' | 'ACTIVE';
+export type ChangeOutcome = 'APPLIED' | 'REQUESTED' | 'PARTIAL';
+export type ThemeMode = 'dark' | 'light';
+
+export interface Plan {
+  id: string;
+  name: string;
+  type: PlanType;
+  enabled: boolean;
+  startTime: string; // "HH:MM"
+  endTime: string; // "HH:MM"
+  days: number[]; // ISO 1=Mon..7=Sun
+  strict: boolean;
+  guardMinutes: number;
+  packages: string[];
+  muteMessages: boolean;
+}
+
+export interface ProtectionSettings {
+  masterEnabled: boolean;
+  lockHoursStart: string;
+  lockHoursEnd: string;
+  rejectCalls: boolean;
+  muteMessages: boolean;
+  allowRepeatedCalls: boolean;
+}
+
+export interface DelayDeadline {
+  dueWall: number;
+  dueElapsed: number;
+  createdElapsed: number;
+  boot: number;
+  delayMs: number;
+}
+
+export type PendingChange =
+  | {
+      kind: 'plan';
+      id: string;
+      deadline: DelayDeadline;
+      base: Plan;
+      target: Plan | null;
+    }
+  | {
+      kind: 'settings';
+      id: string;
+      deadline: DelayDeadline;
+      base: ProtectionSettings;
+      target: ProtectionSettings;
+    };
+
+export interface PlanOccurrence {
+  plan: Plan;
+  guardStartEpochMs: number;
+  startEpochMs: number;
+  endEpochMs: number;
+}
+
+export interface ProtectionSnapshot {
+  nowEpochMs: number;
+  settings: ProtectionSettings;
+  planStates: Record<string, PlanState>;
+  occurrences: PlanOccurrence[];
+  activePlans: Plan[];
+  timerRemainingMs: number;
+  lockHoursActive: boolean;
+  nextBoundaryEpochMs: number | null;
+  clockSuspect: boolean;
+  strictEnabled: boolean;
+  lockHoursGuardActive: boolean;
+  pending: PendingChange[];
+  failOpenProblem: string | null;
+  timerActive: boolean;
+  running: boolean;
+  guardActive: boolean;
+  tamperLocked: boolean;
+  lockWindowActive: boolean;
+  canLoosenSettings: boolean;
+  canDisableMaster: boolean;
+  canFileLoosening: boolean;
+  looseningWindowOpen: boolean;
+  phoneLockActive: boolean;
+  strictPhoneLockActive: boolean;
+  strictFocusActive: boolean;
+  muteMessagesActive: boolean;
+  sensitiveProtectionActive: boolean;
+  blockedPackages: string[];
+  nextPlanStartEpochMs: number | null;
+  nextPlanName: string | null;
+  immediateLockReasonFa: string | null;
+  settingsLockReasonFa: string | null;
+}
+
+export interface UiPreferences {
+  themeMode: ThemeMode;
+  reducedMotion: boolean;
+}
+
+export interface DesktopPolicyOverview {
+  appVersion: string;
+  isPreviewMock: boolean;
+  plans: Plan[];
+  settings: ProtectionSettings;
+  snapshot: ProtectionSnapshot;
+  planEditLockReasons: Record<string, string>;
+  timerDurationMs: number;
+  clockOffsetMs: number;
+  loadProblem: string | null;
+  failOpenProblem: string | null;
+  storageDirLabel: string;
+  ui: UiPreferences;
+}
+
+export interface PolicyMutationResult {
+  outcome: ChangeOutcome;
+  messageFa: string;
+  state: DesktopPolicyOverview;
+}
+
 export interface BackendSubscriptions {
+  onPolicyUpdated: (cb: (state: DesktopPolicyOverview) => void) => Promise<() => void>;
   onForegroundChanged: (cb: (info: ForegroundAppInfo) => void) => Promise<() => void>;
   onOverlayFinished: (cb: (res: OverlayExperimentResult) => void) => Promise<() => void>;
   onBenchmarkUpdated: (cb: (rep: BenchmarkReport) => void) => Promise<() => void>;
@@ -155,6 +278,16 @@ export interface BackendSubscriptions {
 
 export interface BackendAdapter extends BackendSubscriptions {
   readonly isPreviewMock: boolean;
+  // v0.1.0 Policy, Plans, Timer & Settings
+  getPolicyState(): Promise<DesktopPolicyOverview>;
+  reconcilePolicy(): Promise<DesktopPolicyOverview>;
+  savePlan(plan: Plan, original: Plan | null): Promise<PolicyMutationResult>;
+  deletePlan(plan: Plan): Promise<PolicyMutationResult>;
+  updateSettings(next: ProtectionSettings, previous: ProtectionSettings): Promise<PolicyMutationResult>;
+  cancelPendingChange(id: string): Promise<PolicyMutationResult>;
+  startOneShotTimer(minutes: number): Promise<PolicyMutationResult>;
+  setUiPreferences(themeMode: ThemeMode, reducedMotion: boolean): Promise<DesktopPolicyOverview>;
+  // v0.0.2 Diagnostics, Overlay & Benchmark
   getDiagnostics(): Promise<ProcessDiagnostics>;
   runMemoryProbe(): Promise<ProcessDiagnostics>;
   setForegroundMonitoring(enabled: boolean): Promise<boolean>;

@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "description": "OneShotTimer and 6-hour DelayDeadline vectors mirroring Android StrictModeTest.kt & ResilienceAndStorageTest.kt",
+  "timerCases": [
+    {
+      "name": "same_boot_ignores_forward_and_backward_wall_jumps",
+      "timer": { "wallEnd": 10060000, "elapsedEnd": 61000, "checkpoint": 1000, "boot": 7, "savedRemaining": 60000, "duration": 60000 },
+      "wall": 20000000,
+      "elapsed": 21000,
+      "boot": 7,
+      "suspect": false,
+      "expectedRemainingMs": 40000
+    },
+    {
+      "name": "same_boot_reaches_zero_at_elapsed_end",
+      "timer": { "wallEnd": 10060000, "elapsedEnd": 61000, "checkpoint": 1000, "boot": 7, "savedRemaining": 60000, "duration": 60000 },
+      "wall": 5000000,
+      "elapsed": 61000,
+      "boot": 7,
+      "suspect": false,
+      "expectedRemainingMs": 0
+    },
+    {
+      "name": "reboot_trustworthy_clock_uses_wall_clamped_to_saved_remaining",
+      "timer": { "wallEnd": 10060000, "elapsedEnd": 61000, "checkpoint": 1000, "boot": 3, "savedRemaining": 40000, "duration": 60000 },
+      "wall": 10050000,
+      "elapsed": 5000,
+      "boot": 4,
+      "suspect": false,
+      "expectedRemainingMs": 10000
+    },
+    {
+      "name": "reboot_suspect_clock_fails_closed_using_limit_minus_elapsed",
+      "timer": { "wallEnd": 10060000, "elapsedEnd": 61000, "checkpoint": 1000, "boot": 3, "savedRemaining": 40000, "duration": 60000 },
+      "wall": 99999999,
+      "elapsed": 5000,
+      "boot": 4,
+      "suspect": true,
+      "expectedRemainingMs": 35000
+    }
+  ],
+  "delayDeadlineCases": [
+    {
+      "name": "same_boot_wall_jump_10h_forward_is_not_due",
+      "deadline": { "dueWall": 31600000, "dueElapsed": 21601000, "createdElapsed": 1000, "boot": 5, "delayMs": 21600000 },
+      "clock": { "wallMs": 46000000, "elapsedMs": 61000, "boot": 5, "suspect": true },
+      "expectedIsDue": false,
+      "expectedRemainingMs": 21540000
+    },
+    {
+      "name": "same_boot_elapsed_reaches_6h_is_due",
+      "deadline": { "dueWall": 31600000, "dueElapsed": 21601000, "createdElapsed": 1000, "boot": 5, "delayMs": 21600000 },
+      "clock": { "wallMs": 31600000, "elapsedMs": 21601000, "boot": 5, "suspect": false },
+      "expectedIsDue": true,
+      "expectedRemainingMs": 0
+    },
+    {
+      "name": "reboot_with_suspect_clock_fails_closed",
+      "deadline": { "dueWall": 31600000, "dueElapsed": 21601000, "createdElapsed": 1000, "boot": 5, "delayMs": 21600000 },
+      "clock": { "wallMs": 31660000, "elapsedMs": 500, "boot": 6, "suspect": true },
+      "expectedIsDue": false,
+      "expectedRemainingMs": 0
+    },
+    {
+      "name": "reboot_with_trustworthy_clock_after_due_wall_is_due",
+      "deadline": { "dueWall": 31600000, "dueElapsed": 21601000, "createdElapsed": 1000, "boot": 5, "delayMs": 21600000 },
+      "clock": { "wallMs": 31660000, "elapsedMs": 500, "boot": 6, "suspect": false },
+      "expectedIsDue": true,
+      "expectedRemainingMs": 0
+    }
+  ]
+}

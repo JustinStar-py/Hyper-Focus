@@ -1,9 +1,11 @@
-pub mod file_dialog;
-pub mod foreground;
-pub mod overlay;
-pub mod process_metrics;
-pub mod single_instance;
+mod clock;
+mod file_dialog;
+mod foreground;
+mod overlay;
+mod process_metrics;
+mod single_instance;
 
+pub use clock::{current_clock_reading, monotonic_elapsed_ms, wall_time_ms};
 pub use file_dialog::{pick_save_report_path, pick_save_report_path_in_process};
 pub use foreground::ForegroundMonitor;
 pub use overlay::run_focus_overlay_experiment;
@@ -13,16 +15,16 @@ pub use process_metrics::{
 pub use single_instance::SingleInstanceLock;
 
 pub fn platform_label() -> &'static str {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         "windows-x64"
     }
-    #[cfg(all(windows, target_arch = "aarch64"))]
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
     {
         "windows-arm64"
     }
-    #[cfg(not(windows))]
+    #[cfg(not(target_os = "windows"))]
     {
-        "non-windows"
+        "non-windows-stub"
     }
 }

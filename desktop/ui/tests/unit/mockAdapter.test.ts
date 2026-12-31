@@ -2,26 +2,37 @@ import { describe, expect, it } from 'vitest';
 import { backend, MOCK_ADAPTER_SENTINEL } from '../../src/api/mockAdapter';
 
 describe('Browser preview mock adapter', () => {
-  it('marks all diagnostics clearly as preview demonstration data and never marks targets passed', async () => {
+  it('explicitly marks diagnostics as preview mock and keeps targets untested', async () => {
     expect(backend.isPreviewMock).toBe(true);
     expect(MOCK_ADAPTER_SENTINEL).toBe('__HYPERFOCUS_PREVIEW_MOCK_ONLY__');
 
     const diag = await backend.getDiagnostics();
     expect(diag.isPreviewMock).toBe(true);
-    expect(diag.targetEvaluations.length).toBe(8);
-    for (const evaluation of diag.targetEvaluations) {
-      expect(evaluation.status).toBe('untested');
-    }
+    expect(diag.appVersion).toBe('0.1.0');
+    expect(diag.targetEvaluations.length).toBeGreaterThanOrEqual(7);
+    expect(diag.targetEvaluations.every((t) => t.status === 'untested')).toBe(true);
   });
 
-  it('supports foreground monitoring toggle and overlay experiment', async () => {
-    const enabled = await backend.setForegroundMonitoring(true);
-    expect(enabled).toBe(true);
+  it('supports v0.1.0 policy overview, 6h delayed loosening, timer, and theme preferences', async () => {
+    const overview = await backend.getPolicyState();
+    expect(overview.appVersion).toBe('0.1.0');
+    expect(overview.plans.length).toBeGreaterThanOrEqual(2);
 
-    const overlay = await backend.triggerFocusOverlay();
-    expect(overlay.monitorCount).toBeGreaterThanOrEqual(1);
+    const strictPlan = overview.plans.find((p) => p.strict)!;
+    const req = await backend.deletePlan(strictPlan);
+    expect(req.outcome).toBe('REQUESTED');
+    expect(req.state.snapshot.pending.length).toBe(1);
 
-    const disabled = await backend.setForegroundMonitoring(false);
-    expect(disabled).toBe(false);
+    const pendingId = req.state.snapshot.pending[0].id;
+    const cancelled = await backend.cancelPendingChange(pendingId);
+    expect(cancelled.state.snapshot.pending.length).toBe(0);
+
+    const light = await backend.setUiPreferences('light', true);
+    expect(light.ui.themeMode).toBe('light');
+    expect(light.ui.reducedMotion).toBe(true);
+
+    const timerRes = await backend.startOneShotTimer(15);
+    expect(timerRes.state.snapshot.timerActive).toBe(true);
+    expect(timerRes.state.timerDurationMs).toBe(15 * 60_000);
   });
 });

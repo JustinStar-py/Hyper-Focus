@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "description": "Exact 10,080-minute week-circle interval arithmetic (Monday 00:00 = 0 .. Sunday 23:59 = 10,079)",
+  "spanMinutesCases": [
+    { "name": "same_day_window", "start": "09:00", "end": "17:30", "expectedMinutes": 510 },
+    { "name": "overnight_window", "start": "23:00", "end": "05:00", "expectedMinutes": 360 },
+    { "name": "full_day_equal", "start": "00:00", "end": "00:00", "expectedMinutes": 1440 },
+    { "name": "one_minute_before_start", "start": "12:00", "end": "11:59", "expectedMinutes": 1439 }
+  ],
+  "windowIntervalCases": [
+    {
+      "name": "saturday_overnight_with_30m_guard",
+      "days": [6],
+      "start": "23:00",
+      "end": "05:00",
+      "guardMinutes": 30,
+      "expectedIntervals": [[8550, 8940]],
+      "expectedTotalMinutes": 390
+    },
+    {
+      "name": "sunday_overnight_wraps_into_monday",
+      "days": [7],
+      "start": "23:00",
+      "end": "05:00",
+      "guardMinutes": 0,
+      "expectedIntervals": [[0, 300], [10020, 10080]],
+      "expectedTotalMinutes": 360
+    },
+    {
+      "name": "monday_early_guard_wraps_into_sunday",
+      "days": [1],
+      "start": "00:15",
+      "end": "02:00",
+      "guardMinutes": 120,
+      "expectedIntervals": [[0, 120], [9975, 10080]],
+      "expectedTotalMinutes": 225
+    },
+    {
+      "name": "adjacent_days_merge_cleanly",
+      "days": [1, 2],
+      "start": "18:00",
+      "end": "18:00",
+      "guardMinutes": 0,
+      "expectedIntervals": [],
+      "expectedTotalMinutes": 0
+    },
+    {
+      "name": "all_days_23_to_05_covers_every_night",
+      "days": [1, 2, 3, 4, 5, 6, 7],
+      "start": "23:00",
+      "end": "05:00",
+      "guardMinutes": 0,
+      "expectedIntervals": [
+        [0, 300],
+        [1380, 1740],
+        [2820, 3180],
+        [4260, 4620],
+        [5700, 6060],
+        [7140, 7500],
+        [8580, 8940],
+        [10020, 10080]
+      ],
+      "expectedTotalMinutes": 2520
+    }
+  ],
+  "subsetCases": [
+    {
+      "name": "friday_night_covers_saturday_early_morning",
+      "superset": { "days": [5], "start": "23:00", "end": "05:00", "guardMinutes": 30 },
+      "subset": { "days": [6], "start": "00:00", "end": "05:00", "guardMinutes": 30 },
+      "expectedContainsAll": true
+    },
+    {
+      "name": "saturday_night_does_not_cover_saturday_early_morning",
+      "superset": { "days": [6], "start": "23:00", "end": "05:00", "guardMinutes": 30 },
+      "subset": { "days": [6], "start": "00:00", "end": "05:00", "guardMinutes": 30 },
+      "expectedContainsAll": false
+    }
+  ]
+}

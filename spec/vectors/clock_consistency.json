@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "description": "Clock consistency, tamper detection, schedule hold offset, and 1-hour recovery vectors mirroring GuardStore.kt",
+  "cases": [
+    {
+      "name": "same_boot_forward_jump_holds_active_plan_and_marks_suspect",
+      "initialState": {
+        "lastWallMs": 1797089400000,
+        "lastElapsedMs": 100000,
+        "checkpointBoot": 1,
+        "suspect": false,
+        "suspectElapsedMs": 0,
+        "offsetMs": 0,
+        "holdUntilMs": 0
+      },
+      "plans": [
+        { "id": "p1", "name": "تمرکز", "type": "PHONE_LOCK", "enabled": true, "startTime": "18:00", "endTime": "19:30", "days": [6], "strict": true, "guardMinutes": 30, "packages": [], "muteMessages": true }
+      ],
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "nowWallMs": 1797093000000,
+      "nowElapsedMs": 100000,
+      "boot": 1,
+      "networkDeltaMs": null,
+      "expectedSuspect": true,
+      "expectedOffsetMs": -3600000,
+      "expectedHoldDurationMs": 1800000
+    },
+    {
+      "name": "steady_clock_recovers_after_one_hour",
+      "initialState": {
+        "lastWallMs": 1797093000000,
+        "lastElapsedMs": 100000,
+        "checkpointBoot": 1,
+        "suspect": true,
+        "suspectElapsedMs": 100000,
+        "offsetMs": -3600000,
+        "holdUntilMs": 1900000
+      },
+      "plans": [],
+      "settings": { "masterEnabled": true, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "nowWallMs": 1797096600000,
+      "nowElapsedMs": 3700000,
+      "boot": 1,
+      "networkDeltaMs": null,
+      "expectedSuspect": false,
+      "expectedOffsetMs": 0,
+      "expectedHoldDurationMs": 0
+    },
+    {
+      "name": "reboot_with_forward_wall_is_not_suspect",
+      "initialState": {
+        "lastWallMs": 1000000,
+        "lastElapsedMs": 900000,
+        "checkpointBoot": 7,
+        "suspect": false,
+        "suspectElapsedMs": 0,
+        "offsetMs": 0,
+        "holdUntilMs": 0
+      },
+      "plans": [],
+      "settings": { "masterEnabled": false, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "nowWallMs": 1100000,
+      "nowElapsedMs": 600000,
+      "boot": 8,
+      "networkDeltaMs": null,
+      "expectedSuspect": false,
+      "expectedOffsetMs": 0,
+      "expectedHoldDurationMs": 0
+    },
+    {
+      "name": "reboot_with_backward_wall_is_suspect",
+      "initialState": {
+        "lastWallMs": 1000000,
+        "lastElapsedMs": 900000,
+        "checkpointBoot": 7,
+        "suspect": false,
+        "suspectElapsedMs": 0,
+        "offsetMs": 0,
+        "holdUntilMs": 0
+      },
+      "plans": [],
+      "settings": { "masterEnabled": false, "lockHoursStart": "23:00", "lockHoursEnd": "05:00", "rejectCalls": false, "muteMessages": false, "allowRepeatedCalls": false },
+      "nowWallMs": 500000,
+      "nowElapsedMs": 600000,
+      "boot": 8,
+      "networkDeltaMs": null,
+      "expectedSuspect": true,
+      "expectedOffsetMs": 0,
+      "expectedHoldDurationMs": 0
+    }
+  ]
+}
