@@ -94,8 +94,8 @@ impl AppState {
         for old_entry in storage.load_diagnostics() {
             logs.push(
                 old_entry.uptime_ms,
-                old_entry.level,
-                old_entry.category,
+                &old_entry.level,
+                &old_entry.category,
                 old_entry.message,
             );
         }

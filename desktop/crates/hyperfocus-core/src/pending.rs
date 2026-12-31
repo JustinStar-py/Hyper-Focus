@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 /// Stored as operations (`base` + `target`) so later tightening is never undone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
+#[allow(clippy::large_enum_variant)]
 pub enum PendingChange {
     /// `target == None` means delete. Dropped as stale if the plan no longer equals `base`.
     #[serde(rename_all = "camelCase")]

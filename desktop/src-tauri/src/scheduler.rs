@@ -76,7 +76,7 @@ impl BoundaryScheduler {
                 wall_time_ms(),
             );
 
-            let Ok(mut guard) = self.signal.lock() else {
+            let Ok(guard) = self.signal.lock() else {
                 return;
             };
             if guard.stopped {

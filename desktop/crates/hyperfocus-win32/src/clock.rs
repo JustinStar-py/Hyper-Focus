@@ -17,7 +17,7 @@ mod imp {
     /// matching Android's `SystemClock.elapsedRealtime()` semantics.
     pub fn monotonic_elapsed_ms() -> i64 {
         // SAFETY: `GetTickCount64` takes no parameters and always returns a valid u64 tick count.
-        (unsafe { GetTickCount64() }) as i64
+        unsafe { GetTickCount64() as i64 }
     }
 }
 
