@@ -1,4 +1,6 @@
-use hyperfocus_core::{is_protected_windows_executable, AppCandidateSource, DesktopAppCandidate};
+#[cfg(windows)]
+use hyperfocus_core::is_protected_windows_executable;
+use hyperfocus_core::{AppCandidateSource, DesktopAppCandidate};
 use std::collections::BTreeMap;
 
 fn humanize_exe(exe_lower: &str) -> String {
@@ -10,6 +12,7 @@ fn humanize_exe(exe_lower: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn is_installer_or_helper(exe_lower: &str) -> bool {
     exe_lower.starts_with("unins")
         || exe_lower.starts_with("setup")
