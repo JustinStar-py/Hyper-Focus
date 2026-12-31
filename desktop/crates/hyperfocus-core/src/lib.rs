@@ -14,9 +14,7 @@ pub mod time;
 pub mod timer;
 pub mod weekly_coverage;
 
-pub use analytics::{
-    DailyFocusBucket, FocusAnalytics, FocusAnalyticsSummary, MAX_ANALYTICS_DAYS,
-};
+pub use analytics::{DailyFocusBucket, FocusAnalytics, FocusAnalyticsSummary, MAX_ANALYTICS_DAYS};
 pub use clock::{
     evaluate_clock, ClockEvaluation, ClockState, ClockVerdict, CHECKPOINT_INTERVAL_MS,
     CLOCK_TOLERANCE_MS, RECOVERY_STABLE_MS,

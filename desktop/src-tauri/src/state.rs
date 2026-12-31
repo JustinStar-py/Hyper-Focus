@@ -218,8 +218,10 @@ impl AppState {
     }
 
     pub fn current_enforcement_status(&self) -> EnforcementStatus {
-        self.enforcer
-            .status_with_bridge(self.bridge.is_running(), self.bridge.is_extension_connected())
+        self.enforcer.status_with_bridge(
+            self.bridge.is_running(),
+            self.bridge.is_extension_connected(),
+        )
     }
 
     pub fn record_completed_focus_session(&self, duration_minutes: u32) {
@@ -606,11 +608,7 @@ impl AppState {
 
     pub fn export_policy_bundle_bytes(&self) -> Result<Vec<u8>, String> {
         let coord = self.policy.lock().expect("policy lock poisoned");
-        PolicyEnvelope::encode(
-            &coord.repo.plans,
-            &coord.repo.settings,
-            &coord.repo.pending,
-        )
+        PolicyEnvelope::encode(&coord.repo.plans, &coord.repo.settings, &coord.repo.pending)
     }
 
     /// Imports a CRC32-verified policy bundle (from Android or another Windows PC).

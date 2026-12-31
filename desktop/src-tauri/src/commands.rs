@@ -175,10 +175,7 @@ pub async fn export_policy_bundle(app: AppHandle) -> Result<PolicySyncResult, St
     st.log(
         "INFO",
         "sync",
-        format!(
-            "بسته CRC32 طرح‌ها ذخیره شد ({} بایت).",
-            bytes.len()
-        ),
+        format!("بسته CRC32 طرح‌ها ذخیره شد ({} بایت).", bytes.len()),
     );
     st.persist_diagnostics();
     Ok(PolicySyncResult {
@@ -208,8 +205,9 @@ pub async fn import_policy_bundle(app: AppHandle) -> Result<PolicySyncResult, St
         });
     };
 
-    let bytes = std::fs::read(&path)
-        .map_err(|e| sanitize_diagnostic_text(&format!("خواندن فایل بسته طرح‌ها ناموفق بود: {e}")))?;
+    let bytes = std::fs::read(&path).map_err(|e| {
+        sanitize_diagnostic_text(&format!("خواندن فایل بسته طرح‌ها ناموفق بود: {e}"))
+    })?;
     let (count, mut overview) = st.import_policy_bundle_bytes(&bytes)?;
     st.enforcer.sync_with_snapshot(&app, &overview.snapshot);
     overview.enforcement = st.current_enforcement_status();

@@ -60,7 +60,9 @@ mod imp {
         let init_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let should_uninit = init_hr == S_OK || init_hr == S_FALSE;
         if !should_uninit && init_hr != RPC_E_CHANGED_MODE {
-            return Err(format!("راه‌اندازی COM برای ساخت میانبر ناموفق بود: {init_hr:?}"));
+            return Err(format!(
+                "راه‌اندازی COM برای ساخت میانبر ناموفق بود: {init_hr:?}"
+            ));
         }
 
         struct ComGuard(bool);

@@ -334,7 +334,9 @@ impl EnforcementEngine {
                         st.log(
                             "INFO",
                             "enforcement",
-                            format!("{minimized} پنجره باز از برنامه‌های مسدودشده به‌صورت فوری کوچک شد."),
+                            format!(
+                                "{minimized} پنجره باز از برنامه‌های مسدودشده به‌صورت فوری کوچک شد."
+                            ),
                         );
                     }
                 }
