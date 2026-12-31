@@ -103,16 +103,12 @@ impl FocusAnalytics {
         for offset in (-6i64)..=0 {
             let day = today.plus_days(offset);
             let key = format_date(day);
-            let bucket = self
-                .daily
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| DailyFocusBucket {
-                    date: key,
-                    focus_minutes: 0,
-                    completed_sessions: 0,
-                    blocked_attempts: 0,
-                });
+            let bucket = self.daily.get(&key).cloned().unwrap_or(DailyFocusBucket {
+                date: key,
+                focus_minutes: 0,
+                completed_sessions: 0,
+                blocked_attempts: 0,
+            });
             last_7_days.push(bucket);
         }
 
