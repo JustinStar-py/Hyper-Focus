@@ -1,6 +1,3 @@
-use hyperfocus_core::ExportFormat;
-use std::path::PathBuf;
-
 #[cfg(windows)]
 mod imp {
     use hyperfocus_core::ExportFormat;

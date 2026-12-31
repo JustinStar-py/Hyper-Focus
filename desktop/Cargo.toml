@@ -10,8 +10,6 @@ members = [
 version = "0.0.1"
 edition = "2021"
 license = "MIT"
-authors = ["Hyper Focus Contributors"]
-repository = "https://github.com/JustinStar-py/Hyper-Focus"
 
 [workspace.dependencies]
 serde = { version = "1.0.230", features = ["derive"] }

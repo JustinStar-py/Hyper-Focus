@@ -187,7 +187,6 @@ fn run_benchmark_loop(app: &AppHandle, config: BenchmarkConfig) {
         installer_size_mb: None,
         launched_in_background: state.launched_in_background,
         benchmark_errors: Some(milestones.error_count),
-        ..Default::default()
     });
 
     if let Ok(mut rep) = state.benchmark_report.lock() {

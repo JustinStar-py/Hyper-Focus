@@ -15,6 +15,7 @@ pub struct WebView2MetricsSample {
 }
 
 #[derive(Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct CpuUsageSampler {
     last_sys_total: Option<u64>,
     last_proc_total: Option<u64>,

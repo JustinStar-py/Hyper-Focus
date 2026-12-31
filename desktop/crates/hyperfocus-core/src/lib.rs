@@ -924,7 +924,6 @@ mod tests {
                 installer_size_mb: None,
                 launched_in_background: true,
                 benchmark_errors: Some(0),
-                ..Default::default()
             }),
             notes: vec![],
         };

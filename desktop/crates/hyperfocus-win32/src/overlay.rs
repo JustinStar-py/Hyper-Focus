@@ -1,5 +1,3 @@
-use hyperfocus_core::OverlayExperimentResult;
-
 #[cfg(windows)]
 mod imp {
     use hyperfocus_core::{OverlayDismissReason, OverlayExperimentResult};
@@ -12,10 +10,10 @@ mod imp {
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
         EnumDisplayMonitors, FillRect, GetMonitorInfoW, InvalidateRect, RoundRect, SelectObject,
-        SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-        DEFAULT_PITCH, DT_CENTER, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS,
-        FW_BOLD, FW_NORMAL, HDC, HFONT, HMONITOR, MONITORINFO, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-        PS_SOLID, TRANSPARENT,
+        SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+        DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER,
+        DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, HDC, HFONT, HMONITOR, MONITORINFO,
+        OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -24,9 +22,9 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW,
-        SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, UpdateWindow, BN_CLICKED,
-        BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, SW_SHOW, WM_COMMAND, WM_DESTROY,
-        WM_KEYDOWN, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYOUTRTL, WS_EX_TOOLWINDOW,
+        SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, BN_CLICKED, BS_PUSHBUTTON,
+        CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, SW_SHOW, WM_COMMAND, WM_DESTROY, WM_KEYDOWN,
+        WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYOUTRTL, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
 
@@ -280,9 +278,10 @@ mod imp {
             bottom: badge_top + badge_sz + scale_dpi(54, dpi),
         };
         let mut title = to_wide("آزمایش صفحه تمرکز بومی هایپرفوکوس");
+        let title_len = title.len() - 1;
         DrawTextW(
             hdc,
-            &mut title[..title.len() - 1],
+            &mut title[..title_len],
             &mut title_rc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_RTLREADING,
         );
@@ -302,9 +301,10 @@ mod imp {
         let mut sub = to_wide(
             "این صفحه با پنجره بومی Win32 و بدون WebView2 ساخته شده است.\nبرای بازگشت فوری کلید Esc یا دکمه بستن را بزنید.",
         );
+        let sub_len = sub.len() - 1;
         DrawTextW(
             hdc,
-            &mut sub[..sub.len() - 1],
+            &mut sub[..sub_len],
             &mut sub_rc,
             DT_CENTER | DT_WORDBREAK | DT_RTLREADING,
         );
@@ -325,9 +325,10 @@ mod imp {
         };
         let cd_str = format!("خروج خودکار تا {} ثانیه دیگر", to_persian_digits(secs));
         let mut cd_wide = to_wide(&cd_str);
+        let cd_len = cd_wide.len() - 1;
         DrawTextW(
             hdc,
-            &mut cd_wide[..cd_wide.len() - 1],
+            &mut cd_wide[..cd_len],
             &mut cd_rc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_RTLREADING,
         );

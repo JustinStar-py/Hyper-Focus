@@ -139,7 +139,6 @@ impl AppState {
             installer_size_mb: None,
             launched_in_background: self.launched_in_background,
             benchmark_errors: Some(bench.milestones.error_count),
-            ..Default::default()
         });
 
         ProcessDiagnostics {
