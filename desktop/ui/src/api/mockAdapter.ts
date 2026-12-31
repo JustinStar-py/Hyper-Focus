@@ -190,7 +190,7 @@ function buildPolicyOverview(): DesktopPolicyOverview {
     clockOffsetMs: 0,
     loadProblem: null,
     failOpenProblem: null,
-    storageDirLabel: '%LOCALAPPDATA%\\HyperFocus (نمایشی)',
+    storageDirLabel: '%LOCALAPPDATA%\\HyperFocus',
     ui: { ...demoUi },
   };
 }

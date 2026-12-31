@@ -512,7 +512,8 @@ fn policy_envelope_detects_crc32_tamper_and_coordinator_enforces_6h_delay() {
         ..Default::default()
     };
 
-    let encoded = PolicyEnvelope::encode(&[plan.clone()], &settings, &[]).expect("encode");
+    let encoded =
+        PolicyEnvelope::encode(std::slice::from_ref(&plan), &settings, &[]).expect("encode");
     let decoded = PolicyEnvelope::decode(&encoded).expect("decode");
     assert_eq!(decoded.plans, vec![plan.clone()]);
 
