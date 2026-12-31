@@ -1,6 +1,4 @@
-use hyperfocus_core::{
-    is_protected_windows_executable, AppCandidateSource, DesktopAppCandidate,
-};
+use hyperfocus_core::{is_protected_windows_executable, AppCandidateSource, DesktopAppCandidate};
 use std::collections::BTreeMap;
 
 fn humanize_exe(exe_lower: &str) -> String {

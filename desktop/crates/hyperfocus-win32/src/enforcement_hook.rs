@@ -54,8 +54,10 @@ mod imp {
         let mut buf = vec![0u16; 512];
         let mut len = buf.len() as u32;
         // SAFETY: `buf` is valid writable UTF-16 buffer of length `len`.
-        unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
-            .map_err(|_| ())?;
+        unsafe {
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        }
+        .map_err(|_| ())?;
         let raw = String::from_utf16_lossy(&buf[..len as usize]);
         Ok(sanitize_executable_name(&raw).to_ascii_lowercase())
     }

@@ -50,8 +50,11 @@ impl EnforcementEngine {
         if let Err(err) = self.hook.start(Arc::new(move |ev| {
             engine_fg.handle_foreground_event(&app_fg, ev);
         })) {
-            app.state::<AppState>()
-                .log("WARN", "enforcement", format!("شروع هوک اجرا ناموفق بود: {err}"));
+            app.state::<AppState>().log(
+                "WARN",
+                "enforcement",
+                format!("شروع هوک اجرا ناموفق بود: {err}"),
+            );
         }
 
         let app_sys = app.clone();
@@ -79,8 +82,11 @@ impl EnforcementEngine {
                 }
             }
         })) {
-            app.state::<AppState>()
-                .log("WARN", "system", format!("شروع شنودگر رویداد سیستم ناموفق بود: {err}"));
+            app.state::<AppState>().log(
+                "WARN",
+                "system",
+                format!("شروع شنودگر رویداد سیستم ناموفق بود: {err}"),
+            );
         }
     }
 
@@ -103,9 +109,7 @@ impl EnforcementEngine {
             .map(|g| g.clone())
             .unwrap_or_default();
         let last_blocked_app = self.last_blocked_app.lock().ok().and_then(|g| g.clone());
-        let strict_lock_active = snap
-            .as_ref()
-            .is_some_and(|s| s.strict_phone_lock_active);
+        let strict_lock_active = snap.as_ref().is_some_and(|s| s.strict_phone_lock_active);
         let tray_exit_locked = snap
             .as_ref()
             .is_some_and(|s| s.strict_focus_active || s.timer_active);
@@ -289,7 +293,9 @@ impl EnforcementEngine {
         }
 
         // Case 2: App-specific restriction (APP_LOCK).
-        if ev.inaccessible || ev.exe_lower.is_empty() || is_protected_windows_executable(&ev.exe_lower)
+        if ev.inaccessible
+            || ev.exe_lower.is_empty()
+            || is_protected_windows_executable(&ev.exe_lower)
         {
             return;
         }

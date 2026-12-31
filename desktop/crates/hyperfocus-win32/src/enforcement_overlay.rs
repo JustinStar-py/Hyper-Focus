@@ -798,7 +798,8 @@ mod imp {
                         if msg.hwnd.0.is_null() {
                             match msg.message {
                                 WM_HF_UPDATE => {
-                                    if let Some(latest) = cfg_arc.lock().ok().and_then(|g| g.clone())
+                                    if let Some(latest) =
+                                        cfg_arc.lock().ok().and_then(|g| g.clone())
                                     {
                                         LIVE_OVERLAY.with(|cell| {
                                             if let Some(st) = cell.borrow_mut().as_mut() {

@@ -40,7 +40,8 @@ pub fn open_or_focus_dashboard(
     }
     let _guard = OpeningGuard(&state);
 
-    if state.enforcer.is_strict_full_lock_active() && !state.benchmark_running.load(Ordering::SeqCst)
+    if state.enforcer.is_strict_full_lock_active()
+        && !state.benchmark_running.load(Ordering::SeqCst)
     {
         return Err("در زمان قفل تمام‌صفحه سخت‌گیر، باز کردن داشبورد غیرفعال است.".to_string());
     }
