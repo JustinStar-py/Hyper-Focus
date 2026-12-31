@@ -1,0 +1,31 @@
+{
+  "name": "hyperfocus-desktop-ui",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev:preview": "vite --mode preview --port 4173 --host 127.0.0.1",
+    "dev:tauri": "vite --mode tauri --port 1420 --strictPort --host 127.0.0.1",
+    "build:prod": "vite build --mode tauri --outDir dist",
+    "build:preview": "vite build --mode preview --outDir dist-preview",
+    "check:ts": "tsc --noEmit",
+    "check:svelte": "svelte-check --tsconfig ./tsconfig.json",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "svelte": "5.64.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "@tauri-apps/cli": "2.13.1",
+    "@types/node": "^24.0.0",
+    "jsdom": "31.3.0",
+    "svelte-check": "4.8.2",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "hyperfocus-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust diagnostics, target evaluation, and benchmark reporting core for Hyper Focus Desktop PoC"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
