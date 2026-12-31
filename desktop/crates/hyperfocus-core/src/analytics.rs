@@ -44,7 +44,8 @@ pub struct FocusAnalyticsSummary {
 }
 
 fn format_date(d: CivilDate) -> String {
-    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+    let (year, month, day) = d.to_ymd();
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 impl FocusAnalytics {
