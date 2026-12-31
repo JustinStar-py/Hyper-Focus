@@ -245,8 +245,8 @@ fn run_benchmark_loop(app: &AppHandle, config: BenchmarkConfig) {
         .lock()
         .ok()
         .and_then(|g| g.as_ref().and_then(|o| o.first_paint_ms));
-    let idle_tray_cpu = post_settle_idle_cpu
-        .or_else(|| state.idle_tray_cpu_percent.lock().ok().and_then(|g| *g));
+    let idle_tray_cpu =
+        post_settle_idle_cpu.or_else(|| state.idle_tray_cpu_percent.lock().ok().and_then(|g| *g));
 
     let evals = evaluate_targets(&TargetInputs {
         initial_tray_private_ws_bytes: initial_tray,
