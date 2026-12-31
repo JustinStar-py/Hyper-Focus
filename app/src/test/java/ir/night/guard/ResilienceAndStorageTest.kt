@@ -193,4 +193,24 @@ class ResilienceAndStorageTest {
         assertTrue(shadowOf(service).isStoppedBySelf)
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
     }
+
+    @Test
+    fun onActivityResultBeforeOnResumeDoesNotCrash() {
+        val host = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = host.get()
+        activity.store.acknowledgeIntro()
+        GuardRuntime.beginSelfSystemDialog()
+        try {
+            // Simulates returning from RoleManager dialog after Activity recreation (before onResume).
+            @Suppress("DEPRECATION")
+            activity.onActivityResult(MainActivity.REQ_CALL_ROLE, android.app.Activity.RESULT_CANCELED, null)
+            assertFalse("Self dialog window must be cleared on result", GuardRuntime.isSelfSystemDialogActive())
+            host.start().resume()
+            assertTrue(activity.body.childCount > 0)
+        } finally {
+            host.pause().stop().destroy()
+            GuardRuntime.policyExecutor.submit {}.get()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
 }

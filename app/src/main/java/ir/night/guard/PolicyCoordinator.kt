@@ -294,19 +294,20 @@ class PolicyCoordinator(
      * Dynamically resolves OEM-specific Settings, package installer, and uninstaller
      * packages via PackageManager to augment [PlanEngine.SENSITIVE_BLOCKED_PACKAGES].
      *
-     * The permission-controller packages are excluded on purpose: the system
-     * permission/role dialogs live there (see PlanEngine.SENSITIVE_BLOCKED_PACKAGES).
+     * Permission/role dialog controllers are resolved separately via [resolvePermissionControllerPackages]
+     * so they are never permanently added to sensitive blocking.
      */
     fun resolveDynamicSensitivePackages(): Set<String> {
         val pm = appContext.packageManager
         val found = LinkedHashSet<String>()
+        @Suppress("DEPRECATION")
+        val uninstallAction = Intent.ACTION_UNINSTALL_PACKAGE
         val intents = listOf(
             Intent(Settings.ACTION_SETTINGS),
             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${appContext.packageName}")),
             Intent(Intent.ACTION_DELETE, Uri.parse("package:${appContext.packageName}")),
-            Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:${appContext.packageName}")),
-            Intent("android.content.pm.action.REQUEST_PERMISSIONS"),
+            Intent(uninstallAction, Uri.parse("package:${appContext.packageName}")),
             Intent(Intent.ACTION_VIEW).setDataAndType(
                 Uri.parse("content://example/app.apk"),
                 "application/vnd.android.package-archive"
@@ -317,7 +318,8 @@ class PolicyCoordinator(
             "android",
             "com.android.systemui",
             "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller"
+            "com.google.android.permissioncontroller",
+            "com.samsung.android.permissioncontroller"
         )
         for (intent in intents) {
             runCatching {
@@ -330,6 +332,27 @@ class PolicyCoordinator(
                 }
             }
         }
+        return found
+    }
+
+    /**
+     * Packages that host Android's runtime permission and RoleManager consent dialogs (including
+     * Xiaomi's `com.lbe.security.miui` runtime permission UI). Allowed ONLY during an active
+     * self-initiated dialog window started by [GuardRuntime.beginSelfSystemDialog].
+     */
+    fun resolvePermissionControllerPackages(): Set<String> {
+        val pm = appContext.packageManager
+        val found = LinkedHashSet(DEFAULT_PERMISSION_CONTROLLER_PACKAGES)
+        runCatching {
+            val permIntent = Intent("android.content.pm.action.REQUEST_PERMISSIONS")
+            resolveDefaultActivity(pm, permIntent)?.activityInfo?.packageName?.let(found::add)
+            for (ri in queryActivities(pm, permIntent)) {
+                ri.activityInfo?.packageName?.let(found::add)
+            }
+        }
+        found.remove(appContext.packageName)
+        found.remove("android")
+        found.remove("com.android.systemui")
         return found
     }
 
@@ -375,5 +398,14 @@ class PolicyCoordinator(
             @Suppress("DEPRECATION")
             pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
         }
+    }
+
+    companion object {
+        val DEFAULT_PERMISSION_CONTROLLER_PACKAGES = setOf(
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.samsung.android.permissioncontroller",
+            "com.lbe.security.miui"
+        )
     }
 }

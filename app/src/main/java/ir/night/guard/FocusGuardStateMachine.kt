@@ -22,7 +22,10 @@ data class GuardPolicyContext(
     val extraSensitivePackages: Set<String>,
     val selfPackage: String,
     val adaptiveHomeToLockMs: Long = AdaptiveTimingEstimator.DEFAULT_HOME_TO_LOCK_MS,
-    val adaptiveLockRetryMs: Long = AdaptiveTimingEstimator.DEFAULT_LOCK_RETRY_MS
+    val adaptiveLockRetryMs: Long = AdaptiveTimingEstimator.DEFAULT_LOCK_RETRY_MS,
+    /** True only while Hyper Focus itself has a runtime permission or RoleManager dialog open. */
+    val selfSystemDialogActive: Boolean = false,
+    val permissionControllerPackages: Set<String> = emptySet()
 )
 
 data class GuardState(
@@ -187,36 +190,50 @@ object FocusGuardStateMachine {
         }
     }
 
+    private fun isAllowedSelfDialogPackage(pkg: String?, ctx: GuardPolicyContext): Boolean =
+        ctx.selfSystemDialogActive && pkg != null && pkg in ctx.permissionControllerPackages
+
     /**
      * Single decision source for both foreground window events and multi-window (floating/split/PiP)
      * visible app inspection.
      *
-     * INVARIANT: Sensitive packages are ALWAYS evaluated first and can NEVER be overridden by exemptions.
+     * INVARIANT: Sensitive packages are ALWAYS evaluated first and can NEVER be overridden by exemptions,
+     * with the single narrow exception of a runtime permission / RoleManager dialog explicitly launched
+     * by Hyper Focus itself ([GuardPolicyContext.selfSystemDialogActive]).
      */
     fun decide(state: GuardState, ctx: GuardPolicyContext, afterWake: Boolean): GuardDecision {
         val snapshot = ctx.snapshot
         val strict = snapshot.strictPhoneLockActive
         val decidingPkg = resolveDecidingPackage(state, strict, afterWake)
 
-        // 1. Sensitive check comes FIRST (foreground deciding package OR any visible floating/split window).
-        if (snapshot.isSensitivePackage(decidingPkg, ctx.extraSensitivePackages)) {
+        // 1. Sensitive check comes FIRST (foreground deciding package OR any visible floating/split window),
+        //    except for an active self-initiated permission/role consent dialog.
+        if (!isAllowedSelfDialogPackage(decidingPkg, ctx) &&
+            snapshot.isSensitivePackage(decidingPkg, ctx.extraSensitivePackages)
+        ) {
             return GuardDecision(decidingPkg, sensitive = true, exempt = false, display = FocusDisplay.GO_HOME)
         }
         val visibleSensitive = state.visibleAppPackages.firstOrNull {
-            snapshot.isSensitivePackage(it, ctx.extraSensitivePackages)
+            !isAllowedSelfDialogPackage(it, ctx) && snapshot.isSensitivePackage(it, ctx.extraSensitivePackages)
         }
         if (visibleSensitive != null) {
             return GuardDecision(visibleSensitive, sensitive = true, exempt = false, display = FocusDisplay.GO_HOME)
         }
 
         // 2. Check foreground package exemption & display.
-        val exempt = isExemptWindow(decidingPkg, strict, ctx.exemptions, ctx.selfPackage)
-        val primaryDisplay = snapshot.display(decidingPkg, exempt, ctx.extraSensitivePackages)
+        val exempt = isAllowedSelfDialogPackage(decidingPkg, ctx) ||
+            isExemptWindow(decidingPkg, strict, ctx.exemptions, ctx.selfPackage)
+        val primaryDisplay = if (isAllowedSelfDialogPackage(decidingPkg, ctx)) {
+            FocusDisplay.NORMAL
+        } else {
+            snapshot.display(decidingPkg, exempt, ctx.extraSensitivePackages)
+        }
 
         // 3. Check additional visible windows (floating window / split screen / PiP) so a blocked or
         //    non-exempt app cannot hide behind an exempt foreground app or launcher.
         if (state.visibleAppPackages.isNotEmpty() && primaryDisplay != FocusDisplay.LOCK_SCREEN) {
             for (visPkg in state.visibleAppPackages) {
+                if (isAllowedSelfDialogPackage(visPkg, ctx)) continue
                 val visExempt = isExemptWindow(visPkg, strict, ctx.exemptions, ctx.selfPackage)
                 val visDisplay = snapshot.display(visPkg, visExempt, ctx.extraSensitivePackages)
                 if (visDisplay == FocusDisplay.LOCK_SCREEN) {

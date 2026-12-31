@@ -91,16 +91,14 @@ fun MainActivity.settings(s: ProtectionSnapshot) {
                         safeStartForResult(roles.createRequestRoleIntent(role), MainActivity.REQ_CALL_ROLE)
                     }
                     else -> {
-                        val dlg = dialog()
+                        dialog()
                             .setMessage("تماس‌هایی که اندروید برای بررسی می‌فرستد رد می‌شوند. مخاطبان ذخیره‌شده فقط با اجازه مخاطبین قابل بررسی‌اند.")
                             .setPositiveButton("روشن کن") { _, _ -> applyCalls() }
                             .setNegativeButton("انصراف", null)
-                        if (!sensitiveBlocked) {
-                            dlg.setNeutralButton("اجازه مخاطبین") { _, _ ->
-                                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 23)
+                            .setNeutralButton("اجازه مخاطبین") { _, _ ->
+                                requestRuntimePermissions(arrayOf(Manifest.permission.READ_CONTACTS), MainActivity.REQ_CONTACTS_PERM)
                             }
-                        }
-                        dlg.show()
+                            .show()
                     }
                 }
             }

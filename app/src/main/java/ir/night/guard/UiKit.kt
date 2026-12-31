@@ -19,6 +19,19 @@ import java.time.Instant
 
 const val DANGER_COUNTDOWN_SECONDS = 5
 
+/** API 36+ tri-state checked setter with backwards-compatible fallback for API 29-35. */
+fun AccessibilityNodeInfo.setCheckedCompat(checked: Boolean) {
+    if (Build.VERSION.SDK_INT >= 36) {
+        setChecked(
+            if (checked) AccessibilityNodeInfo.CHECKED_STATE_TRUE
+            else AccessibilityNodeInfo.CHECKED_STATE_FALSE
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        isChecked = checked
+    }
+}
+
 fun LinearLayout.addWrap(v: View) {
     addView(v, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.START })
 }
@@ -203,7 +216,7 @@ fun MainActivity.switchRow(
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 info.className = Switch::class.java.name
                 info.isCheckable = true
-                info.isChecked = on
+                info.setCheckedCompat(on)
                 info.isEnabled = enabled || disabledReason != null
                 if (locked && disabledReason != null) {
                     info.addAction(
@@ -377,6 +390,7 @@ fun MainActivity.confirmDanger(
     dlg.setOnShowListener {
         val ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
         ok.isEnabled = false
+        ok.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         timer = object : CountDownTimer(seconds * 1000L, 1000L) {
             override fun onTick(msLeft: Long) {
                 ok.text = "$confirmTitle (${(msLeft + 999) / 1000})".fa()
@@ -385,7 +399,6 @@ fun MainActivity.confirmDanger(
             override fun onFinish() {
                 ok.text = confirmTitle
                 ok.isEnabled = true
-                ok.announceForAccessibility("دکمهٔ $confirmTitle فعال شد")
             }
         }.also { it.start() }
     }

@@ -295,4 +295,78 @@ class FocusGuardStateMachineTest {
         assertSame("Zero-allocation fast path when no ASCII digits", plain, plain.fa())
         assertEquals("۲۳:۰۵ تا ۰۷:۴۹", "23:05 تا 07:49".fa())
     }
+
+    @Test
+    fun selfInitiatedPermissionDialogAllowedDuringStrictPhoneLockOnlyForPermissionControllers() {
+        val baseCtx = strictPhoneContext(now = time("23:30"))
+        val permControllers = PolicyCoordinator.DEFAULT_PERMISSION_CONTROLLER_PACKAGES
+
+        val allowedCtx = baseCtx.copy(
+            selfSystemDialogActive = true,
+            permissionControllerPackages = permControllers
+        )
+        // RoleManager / runtime permission dialogs stay open during active strict phone lock (both GMS & MIUI)
+        for (pkg in listOf("com.google.android.permissioncontroller", "com.lbe.security.miui")) {
+            val (s, effects) = FocusGuardStateMachine.reduce(
+                GuardState(),
+                GuardEvent.WindowChanged(
+                    pkg = pkg, cls = "GrantPermissionsActivity", isOwnOverlay = false,
+                    visibleAppPackages = setOf(pkg),
+                    nowElapsed = 1_000L, nowWall = allowedCtx.snapshot.now.toEpochMilli(), device = unlockedDevice
+                ),
+                allowedCtx
+            )
+            assertFalse("Self dialog $pkg must not show overlay", s.overlayVisible)
+            assertFalse("Self dialog $pkg must not lock screen", effects.contains(GuardEffect.LockScreen))
+            assertFalse("Self dialog $pkg must not GO_HOME", effects.contains(GuardEffect.GoHome))
+        }
+
+        // Settings and non-exempt apps are STILL blocked even while selfSystemDialogActive is true!
+        val (_, settingsEffects) = FocusGuardStateMachine.reduce(
+            GuardState(),
+            GuardEvent.WindowChanged(
+                pkg = "com.android.settings", cls = "Settings", isOwnOverlay = false,
+                visibleAppPackages = setOf("com.android.settings"),
+                nowElapsed = 1_100L, nowWall = allowedCtx.snapshot.now.toEpochMilli(), device = unlockedDevice
+            ),
+            allowedCtx
+        )
+        assertTrue(settingsEffects.contains(GuardEffect.GoHome))
+
+        // Once selfSystemDialogActive ends, com.lbe.security.miui is blocked again and permissioncontroller locks!
+        val closedCtx = baseCtx.copy(
+            selfSystemDialogActive = false,
+            permissionControllerPackages = permControllers
+        )
+        val (_, miuiEffects) = FocusGuardStateMachine.reduce(
+            GuardState(),
+            GuardEvent.WindowChanged(
+                pkg = "com.lbe.security.miui", cls = "PermManager", isOwnOverlay = false,
+                visibleAppPackages = setOf("com.lbe.security.miui"),
+                nowElapsed = 2_000L, nowWall = closedCtx.snapshot.now.toEpochMilli(), device = unlockedDevice
+            ),
+            closedCtx
+        )
+        assertTrue(miuiEffects.contains(GuardEffect.GoHome))
+
+        val (_, permLockEffects) = FocusGuardStateMachine.reduce(
+            GuardState(),
+            GuardEvent.WindowChanged(
+                pkg = "com.google.android.permissioncontroller", cls = "Role", isOwnOverlay = false,
+                visibleAppPackages = setOf("com.google.android.permissioncontroller"),
+                nowElapsed = 2_500L, nowWall = closedCtx.snapshot.now.toEpochMilli(), device = unlockedDevice
+            ),
+            closedCtx
+        )
+        assertTrue(permLockEffects.contains(GuardEffect.LockScreen))
+    }
+
+    @Test
+    fun editorDraftIssuesCatchesEqualStartAndEndTime() {
+        val draft = EditorDraft.fresh(null).apply {
+            name = "طرح تست"
+            end = start
+        }
+        assertTrue(PolicyMessages.SAME_START_END in draft.issues())
+    }
 }

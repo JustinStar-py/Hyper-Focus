@@ -56,6 +56,7 @@ class MainActivity : Activity() {
 
     private var boundary: java.time.Instant? = null
     private var timerWasActive = false
+    private var pendingCallRoleCheck = false
 
     private val hideSnackbar = Runnable {
         val sb = snackbarView ?: return@Runnable
@@ -99,6 +100,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // Initialize palette eagerly so callbacks before onResume (e.g. onActivityResult after recreation)
+        // never hit UninitializedPropertyAccessException.
+        palette = PixelTheme(store.themeMode == GuardStore.THEME_LIGHT)
         tab = state?.getInt("tab") ?: 0
         timerDraft = state?.getString("timerDraft") ?: timerDraft
         homePlanLimit = state?.getInt("homePlanLimit", 25) ?: 25
@@ -131,8 +135,13 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        GuardRuntime.endSelfSystemDialog()
         resumed = true
         render()
+        if (pendingCallRoleCheck) {
+            pendingCallRoleCheck = false
+            handleCallRoleReturn()
+        }
         if (store.needsIntro && !introShowing) intro()
         GuardRuntime.runPolicySafe(this, "resume") { controller.reconcile("resume", true) }
     }
@@ -189,7 +198,6 @@ class MainActivity : Activity() {
                 .setInterpolator(EASE_OUT)
                 .start()
         }
-        sb.announceForAccessibility(message)
         handler.postDelayed(hideSnackbar, 3_200L)
     }
 
@@ -244,7 +252,6 @@ class MainActivity : Activity() {
         if (issues.isNotEmpty()) {
             draft.light?.invoke()
             scroll?.smoothScrollTo(0, 0)
-            body.announceForAccessibility(issues.first())
             return
         }
         if (original != null && !draft.isDirty()) {
@@ -339,9 +346,10 @@ class MainActivity : Activity() {
 
         overlayRoot.addView(root, FrameLayout.LayoutParams(-1, -1))
 
-        // Floating Snackbar above the bottom bar.
+        // Floating Snackbar above the bottom bar (polite live region announces automatically for TalkBack).
         val sb = TextView(this).apply {
             visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(palette.ink)
@@ -548,8 +556,24 @@ class MainActivity : Activity() {
     }
 
     fun safeStartForResult(intent: Intent, requestCode: Int) {
-        runCatching { startActivityForResult(intent, requestCode) }
-            .onFailure { showSnackbar("این گزینه روی گوشی در دسترس نیست.") }
+        GuardRuntime.beginSelfSystemDialog()
+        runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, requestCode)
+        }.onFailure {
+            GuardRuntime.endSelfSystemDialog()
+            showSnackbar("این گزینه روی گوشی در دسترس نیست.")
+        }
+    }
+
+    fun requestRuntimePermissions(permissions: Array<String>, requestCode: Int) {
+        GuardRuntime.beginSelfSystemDialog()
+        runCatching {
+            requestPermissions(permissions, requestCode)
+        }.onFailure {
+            GuardRuntime.endSelfSystemDialog()
+            showSnackbar("پنجرهٔ درخواست مجوز روی این گوشی در دسترس نیست.")
+        }
     }
 
     fun dialog() = AlertDialog.Builder(
@@ -584,20 +608,57 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    @Deprecated("Legacy Android")
+    public override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_CALL_ROLE) {
-            val roles = getSystemService(RoleManager::class.java)
-            if (roles?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true) {
-                applyRejectCallsAfterRole()
+            GuardRuntime.endSelfSystemDialog()
+            if (resumed) {
+                handleCallRoleReturn()
             } else {
-                showSnackbar("نقش مدیریت تماس داده نشد؛ رد تماس روشن نشد.")
+                // Activity may be returning after recreation before onResume/buildShell has run.
+                pendingCallRoleCheck = true
             }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        GuardRuntime.endSelfSystemDialog()
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        when (requestCode) {
+            REQ_NOTIF_PERM -> if (resumed) {
+                render()
+                showSnackbar(if (granted) "مجوز اعلان‌ها فعال شد." else "مجوز اعلان‌ها داده نشد.")
+            }
+            REQ_CONTACTS_PERM -> if (resumed) {
+                showSnackbar(if (granted) "مجوز مخاطبین فعال شد." else "مجوز مخاطبین داده نشد.")
+            }
+        }
+    }
+
+    private fun handleCallRoleReturn() {
+        val roles = getSystemService(RoleManager::class.java)
+        if (roles?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true) {
+            applyRejectCallsAfterRole()
+        } else {
+            showSnackbar("نقش مدیریت تماس داده نشد؛ رد تماس روشن نشد.")
         }
     }
 
     companion object {
         private val EASE_OUT = PathInterpolator(0.2f, 0f, 0f, 1f)
+
+        /** Request code for runtime notification permission (Android 13+). */
+        const val REQ_NOTIF_PERM = 22
+
+        /** Request code for optional contacts permission used with call screening. */
+        const val REQ_CONTACTS_PERM = 23
 
         /** Request code for the call-screening role request (see SettingsScreen). */
         const val REQ_CALL_ROLE = 24

@@ -26,7 +26,7 @@ object PolicyMessages {
     const val PLAN_CHANGED = "طرح تغییر کرده است."
     const val PLAN_CHANGED_OR_DELETED = "طرح تغییر کرده یا حذف شده است."
     const val SETTINGS_CHANGED = "تنظیمات تغییر کرده‌اند."
-    const val SENSITIVE_LOCKED_ACTION = "در زمان محافظت حساس، بازکردن تنظیمات سیستم و پنجرهٔ مجوزها بسته است."
+    const val SENSITIVE_LOCKED_ACTION = "در زمان محافظت حساس، بازکردن تنظیمات سیستم بسته است."
 }
 
 enum class PlanType { PHONE_LOCK, APP_LOCK }

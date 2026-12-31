@@ -120,6 +120,7 @@ class EditorDraft(
     fun issues(): List<String> {
         val list = mutableListOf<String>()
         if (name.isBlank()) list.add("نام طرح را وارد کن.")
+        if (start == end) list.add(PolicyMessages.SAME_START_END)
         if (days.isEmpty()) list.add("حداقل یک روز را انتخاب کن.")
         if (type == PlanType.APP_LOCK && apps.isEmpty()) list.add("حداقل یک برنامه انتخاب کن.")
         val g = guardText.toIntOrNull()
@@ -314,14 +315,14 @@ fun MainActivity.editorPage(s: ProtectionSnapshot, draft: EditorDraft) {
         })
         addView(spacer(Space.MD))
         addView(
-            switchRow("طرح روشن", "وقتی خاموش است، در هیچ ساعتی اجرا نمی‌شود.", draft.enabled, true, null) {
+            switchRow("طرح روشن", "وقتی خاموش است، در هیچ ساعتی اجرا نمی‌شود.", draft.enabled, lockReason == null, lockReason) {
                 draft.enabled = !draft.enabled
                 redraw("enabled")
             }.tagged("enabled")
         )
         addDivider(Space.XS)
         addView(
-            switchRow("سخت‌گیر هنگام اجرا", strictSubtitle(draft), draft.strict, true, null) {
+            switchRow("سخت‌گیر هنگام اجرا", strictSubtitle(draft), draft.strict, lockReason == null, lockReason) {
                 draft.strict = !draft.strict
                 if (draft.strict) draft.raiseGuardForStrict()
                 redraw("strict")
@@ -591,7 +592,7 @@ private fun MainActivity.typeCard(title: String, subtitle: String, selected: Boo
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 info.className = RadioButton::class.java.name
                 info.isCheckable = true
-                info.isChecked = selected
+                info.setCheckedCompat(selected)
             }
         })
         addView(radioIndicator(selected))

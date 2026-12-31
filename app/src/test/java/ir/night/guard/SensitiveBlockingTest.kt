@@ -97,4 +97,13 @@ class SensitiveBlockingTest {
         assertEquals(FocusDisplay.GO_HOME, s.display("com.android.settings", false))
         assertEquals(FocusDisplay.OVERLAY, s.display("one", false))
     }
+
+    @Test fun permissionControllerIsNotStaticallyBlocked() {
+        val s = state("12:00")
+        assertTrue(s.sensitiveProtectionActive)
+        assertFalse("com.android.permissioncontroller" in PlanEngine.SENSITIVE_BLOCKED_PACKAGES)
+        assertFalse("com.google.android.permissioncontroller" in PlanEngine.SENSITIVE_BLOCKED_PACKAGES)
+        assertEquals(FocusDisplay.NORMAL, s.display("com.android.permissioncontroller", false))
+        assertEquals(FocusDisplay.NORMAL, s.display("com.google.android.permissioncontroller", false))
+    }
 }

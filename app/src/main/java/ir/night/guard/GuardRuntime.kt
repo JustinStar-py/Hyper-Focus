@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
  */
 object GuardRuntime {
     private const val TAG = "GuardPolicy"
+    private const val SELF_DIALOG_WINDOW_MS = 20_000L
 
     @Volatile
     private var coordinatorInstance: PolicyCoordinator? = null
@@ -26,6 +27,32 @@ object GuardRuntime {
 
     @Volatile
     private var exitLogged: Boolean = false
+
+    @Volatile
+    private var selfSystemDialogUntilElapsed: Long = 0L
+
+    /**
+     * Marks a brief window (max 20s) during which Hyper Focus itself launched a system
+     * permission or role dialog (e.g. ROLE_CALL_SCREENING, READ_CONTACTS, POST_NOTIFICATIONS).
+     * Cleared immediately when MainActivity resumes or receives the result.
+     */
+    fun beginSelfSystemDialog(
+        nowElapsed: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L),
+        windowMs: Long = SELF_DIALOG_WINDOW_MS
+    ) {
+        selfSystemDialogUntilElapsed = nowElapsed + windowMs
+    }
+
+    fun endSelfSystemDialog() {
+        selfSystemDialogUntilElapsed = 0L
+    }
+
+    fun isSelfSystemDialogActive(
+        nowElapsed: Long = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    ): Boolean {
+        val until = selfSystemDialogUntilElapsed
+        return until > 0L && nowElapsed in 0L..until
+    }
 
     val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
@@ -58,6 +85,7 @@ object GuardRuntime {
         synchronized(this) {
             coordinatorInstance = null
             focusService = null
+            selfSystemDialogUntilElapsed = 0L
         }
     }
 

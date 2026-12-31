@@ -50,6 +50,8 @@ class FocusAccessibilityService : AccessibilityService() {
     @Volatile
     private var dynamicSensitive: Set<String> = emptySet()
     @Volatile
+    private var permissionControllers: Set<String> = PolicyCoordinator.DEFAULT_PERMISSION_CONTROLLER_PACKAGES
+    @Volatile
     private var lastResolution: Long = Long.MIN_VALUE
     @Volatile
     private var packagesRefreshing: Boolean = false
@@ -104,14 +106,19 @@ class FocusAccessibilityService : AccessibilityService() {
         return setOf("android", FocusGuardStateMachine.SYSTEM_UI_PACKAGE, "com.android.settings", packageName)
     }
 
-    private fun policyContext(): GuardPolicyContext = GuardPolicyContext(
-        snapshot = controller.snapshot(persistClock = false),
-        exemptions = effectiveExemptions(),
-        extraSensitivePackages = dynamicSensitive,
-        selfPackage = packageName,
-        adaptiveHomeToLockMs = homeToLockEstimator.currentDelayMs(),
-        adaptiveLockRetryMs = lockRetryEstimator.currentDelayMs()
-    )
+    private fun policyContext(): GuardPolicyContext {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        return GuardPolicyContext(
+            snapshot = controller.snapshot(persistClock = false),
+            exemptions = effectiveExemptions(),
+            extraSensitivePackages = dynamicSensitive,
+            selfPackage = packageName,
+            adaptiveHomeToLockMs = homeToLockEstimator.currentDelayMs(),
+            adaptiveLockRetryMs = lockRetryEstimator.currentDelayMs(),
+            selfSystemDialogActive = GuardRuntime.isSelfSystemDialogActive(nowElapsed),
+            permissionControllerPackages = permissionControllers
+        )
+    }
 
     private fun dispatchSafe(source: String, buildEvent: () -> GuardEvent) {
         try {
@@ -219,6 +226,7 @@ class FocusAccessibilityService : AccessibilityService() {
             try {
                 exemptions = controller.safeCommunicationPackages()
                 dynamicSensitive = controller.resolveDynamicSensitivePackages()
+                permissionControllers = controller.resolvePermissionControllerPackages()
                 lastResolution = SystemClock.elapsedRealtime()
             } finally {
                 packagesRefreshing = false
@@ -328,6 +336,16 @@ class FocusAccessibilityService : AccessibilityService() {
                 val pkg = event.packageName?.toString() ?: return
                 val cls = event.className?.toString()
                 val isOwnOverlay = pkg == packageName && overlay != null && cls != MainActivity::class.java.name
+                // If the user leaves our app and the permission/role dialog for any other app,
+                // immediately close the temporary self-initiated dialog window.
+                if (!isOwnOverlay &&
+                    pkg != packageName &&
+                    pkg !in FocusGuardStateMachine.SYSTEM_CHROME_PACKAGES &&
+                    pkg !in permissionControllers &&
+                    GuardRuntime.isSelfSystemDialogActive()
+                ) {
+                    GuardRuntime.endSelfSystemDialog()
+                }
                 dispatchSafe("onAccessibilityEvent:state") {
                     GuardEvent.WindowChanged(
                         pkg = pkg,

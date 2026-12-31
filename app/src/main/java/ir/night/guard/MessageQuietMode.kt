@@ -1,10 +1,3 @@
-// Sonnet 5.5 — Hyper Focus 0.3.7 batch 2 (coordinator + store + quiet mode), 2026-12-14 ~16:01 Tehran.
-// Reconstructed from the LMArena page text; content verbatim. UNCOMPILED and UNTESTED.
-// See PolicyCoordinator-037-batch2.kt in this directory for the full batch-2 notes.
-// This file: MessageQuietMode.kt — reconcile now takes muteActive
-// (ProtectionSnapshot.muteMessagesActive) instead of strictFocus; the decision
-// lives in exactly one place. Single call site: PolicyCoordinator.reconcile.
-// Everything else is identical to 0.3.6 (H4 rule recreation, L2 null-check).
 package ir.night.guard
 
 import android.app.AutomaticZenRule

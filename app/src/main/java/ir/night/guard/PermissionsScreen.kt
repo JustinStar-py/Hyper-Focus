@@ -110,12 +110,12 @@ fun MainActivity.permissions(s: ProtectionSnapshot) {
                 ok = notices,
                 buttonTitle = if (notices) "تنظیمات اعلان‌ها" else "فعال‌سازی اعلان‌ها"
             ) {
-                if (sensitiveBlocked) {
-                    alert(PolicyMessages.SENSITIVE_LOCKED_ACTION)
-                    return@permissionRow
-                }
                 if (!notices && Build.VERSION.SDK_INT >= 33) {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 22)
+                    // Granting runtime notification permission does not loosen protection and uses the
+                    // scoped self-initiated system dialog window.
+                    requestRuntimePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), MainActivity.REQ_NOTIF_PERM)
+                } else if (sensitiveBlocked) {
+                    alert(PolicyMessages.SENSITIVE_LOCKED_ACTION)
                 } else {
                     safeStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
                 }
