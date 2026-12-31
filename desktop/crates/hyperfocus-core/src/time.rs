@@ -85,8 +85,12 @@ impl LocalTime {
     pub fn parse_hh_mm(raw: &str) -> Result<Self, String> {
         let trimmed = raw.trim();
         let mut parts = trimmed.split(':');
-        let h_str = parts.next().ok_or_else(|| "فرمت ساعت نامعتبر است.".to_string())?;
-        let m_str = parts.next().ok_or_else(|| "فرمت ساعت نامعتبر است.".to_string())?;
+        let h_str = parts
+            .next()
+            .ok_or_else(|| "فرمت ساعت نامعتبر است.".to_string())?;
+        let m_str = parts
+            .next()
+            .ok_or_else(|| "فرمت ساعت نامعتبر است.".to_string())?;
         // Allow optional :00 seconds suffix for compatibility with ISO LocalTime strings.
         if let Some(sec_str) = parts.next() {
             let sec: u8 = sec_str
@@ -96,9 +100,7 @@ impl LocalTime {
                 return Err("فرمت ساعت نامعتبر است.".to_string());
             }
         }
-        let hour: u8 = h_str
-            .parse()
-            .map_err(|_| "ساعت نامعتبر است.".to_string())?;
+        let hour: u8 = h_str.parse().map_err(|_| "ساعت نامعتبر است.".to_string())?;
         let minute: u8 = m_str
             .parse()
             .map_err(|_| "دقیقه نامعتبر است.".to_string())?;

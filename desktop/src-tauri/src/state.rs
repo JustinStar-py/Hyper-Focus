@@ -133,7 +133,12 @@ impl AppState {
             });
         }
         if let Some(detail) = startup_rec.newly_suspect_detail {
-            logs.push(0, "WARN", "clock", format!("ناهماهنگی ساعت شناسایی شد: {detail}"));
+            logs.push(
+                0,
+                "WARN",
+                "clock",
+                format!("ناهماهنگی ساعت شناسایی شد: {detail}"),
+            );
         }
 
         Self {
@@ -210,11 +215,7 @@ impl AppState {
                 lock_reasons.insert(plan.id.clone(), reason.describe());
             }
         }
-        let ui = self
-            .ui_prefs
-            .lock()
-            .map(|u| u.clone())
-            .unwrap_or_default();
+        let ui = self.ui_prefs.lock().map(|u| u.clone()).unwrap_or_default();
         let clock_offset_ms = coord
             .runtime
             .clock_state
@@ -237,11 +238,7 @@ impl AppState {
     }
 
     fn persist_runtime_from(&self, coord: &PolicyCoordinator) {
-        let ui = self
-            .ui_prefs
-            .lock()
-            .map(|u| u.clone())
-            .unwrap_or_default();
+        let ui = self.ui_prefs.lock().map(|u| u.clone()).unwrap_or_default();
         let _ = self.storage.save_runtime(&PersistedRuntime {
             clock_state: coord.runtime.clock_state,
             timer: coord.runtime.timer,
@@ -257,7 +254,11 @@ impl AppState {
             self.persist_runtime_from(&coord);
         }
         if let Some(detail) = newly_suspect {
-            self.log("WARN", "clock", format!("ناهماهنگی ساعت شناسایی شد: {detail}"));
+            self.log(
+                "WARN",
+                "clock",
+                format!("ناهماهنگی ساعت شناسایی شد: {detail}"),
+            );
         }
         self.build_policy_overview(&coord, snap)
     }
@@ -294,7 +295,11 @@ impl AppState {
             self.persist_diagnostics();
         }
         if let Some(detail) = rec.newly_suspect_detail {
-            self.log("WARN", "clock", format!("ناهماهنگی ساعت شناسایی شد: {detail}"));
+            self.log(
+                "WARN",
+                "clock",
+                format!("ناهماهنگی ساعت شناسایی شد: {detail}"),
+            );
             self.persist_diagnostics();
         }
         self.build_policy_overview(&coord, rec.snapshot)
@@ -331,7 +336,10 @@ impl AppState {
                 "درخواست کاهش سخت‌گیری برای «{}» ثبت شد و پس از ۶ ساعت در پنجره آزاد اعمال می‌شود.",
                 plan.name
             ),
-            ChangeOutcome::Partial => format!("بخش سخت‌گیرانه طرح «{}» اعمال شد و بخش کاهش در صف ۶ ساعته قرار گرفت.", plan.name),
+            ChangeOutcome::Partial => format!(
+                "بخش سخت‌گیرانه طرح «{}» اعمال شد و بخش کاهش در صف ۶ ساعته قرار گرفت.",
+                plan.name
+            ),
         };
         self.log("INFO", "policy", &msg);
         self.persist_diagnostics();

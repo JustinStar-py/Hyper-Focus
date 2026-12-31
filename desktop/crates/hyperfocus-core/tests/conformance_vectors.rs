@@ -82,7 +82,11 @@ fn conformance_weekly_coverage() {
     }
     for c in spec.window_interval_cases {
         let set = WeeklyCoverage::window_intervals(&c.days, c.start, c.end, c.guard_minutes);
-        let actual: Vec<[i32; 2]> = set.intervals().iter().map(|iv| [iv.start, iv.end]).collect();
+        let actual: Vec<[i32; 2]> = set
+            .intervals()
+            .iter()
+            .map(|iv| [iv.start, iv.end])
+            .collect();
         assert_eq!(actual, c.expected_intervals, "intervals case: {}", c.name);
         assert_eq!(
             set.total_minutes(),
@@ -166,7 +170,13 @@ fn conformance_plan_engine() {
         let e = c.expected;
         if let Some(states) = e.plan_states {
             for (k, v) in states {
-                assert_eq!(snap.plan_states.get(&k), Some(&v), "case {} plan {}", c.name, k);
+                assert_eq!(
+                    snap.plan_states.get(&k),
+                    Some(&v),
+                    "case {} plan {}",
+                    c.name,
+                    k
+                );
             }
         }
         if let Some(v) = e.can_edit_sleep {
@@ -403,7 +413,11 @@ fn conformance_clock_consistency() {
             true,
         );
         assert_eq!(eval.verdict.suspect, c.expected_suspect, "case {}", c.name);
-        assert_eq!(eval.verdict.offset_ms, c.expected_offset_ms, "case {}", c.name);
+        assert_eq!(
+            eval.verdict.offset_ms, c.expected_offset_ms,
+            "case {}",
+            c.name
+        );
         if c.expected_hold_duration_ms > 0 {
             let actual_hold = eval.next_state.hold_until_ms - c.now_elapsed_ms;
             assert_eq!(actual_hold, c.expected_hold_duration_ms, "case {}", c.name);
@@ -424,7 +438,8 @@ fn weekly_interval_oracle_matches_brute_force_over_midnight_and_week_wrap() {
         let span = if span == 0 { 1_440 } else { span };
         let guard = plan.guard_minutes;
         for &day in &plan.days {
-            let base = ((day.iso_value() as i32 - 1) * 1_440 + start_min - guard).rem_euclid(10_080);
+            let base =
+                ((day.iso_value() as i32 - 1) * 1_440 + start_min - guard).rem_euclid(10_080);
             let dist = (m - base).rem_euclid(10_080);
             if dist < guard + span {
                 return true;

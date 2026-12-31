@@ -1,8 +1,6 @@
 use crate::clock::{evaluate_clock, ClockState, CLOCK_TOLERANCE_MS};
 use crate::pending::{PendingApplyResult, PendingChange};
-use crate::plan::{
-    ChangeOutcome, Plan, PolicyMessages, ProtectionSettings, LOOSENING_DELAY_MS,
-};
+use crate::plan::{ChangeOutcome, Plan, PolicyMessages, ProtectionSettings, LOOSENING_DELAY_MS};
 use crate::plan_engine::{Loosening, PlanEngine, ProtectionSnapshot};
 use crate::timer::{DelayClock, DelayDeadline, OneShotTimer};
 use serde::{Deserialize, Serialize};
@@ -146,7 +144,12 @@ impl PolicyCoordinator {
             && clock.wall_ms.saturating_sub(cs.last_wall_ms)
                 > timer.saved_remaining.saturating_add(CLOCK_TOLERANCE_MS)
             && clock.elapsed_ms < timer.saved_remaining;
-        let remaining = timer.remaining(clock.wall_ms, clock.elapsed_ms, clock.boot_id, cs.suspect || jump);
+        let remaining = timer.remaining(
+            clock.wall_ms,
+            clock.elapsed_ms,
+            clock.boot_id,
+            cs.suspect || jump,
+        );
         if !persist {
             return (remaining, false);
         }
@@ -483,9 +486,7 @@ impl PolicyCoordinator {
                 let due_ids: Vec<&str> = due.iter().map(PendingChange::id).collect();
                 self.repo.plans = next_plans;
                 self.repo.settings = next_settings;
-                self.repo
-                    .pending
-                    .retain(|c| !due_ids.contains(&c.id()));
+                self.repo.pending.retain(|c| !due_ids.contains(&c.id()));
                 policy_dirty = true;
 
                 let (re_snap, rd2, _) = self.evaluate_snapshot(clock, true);

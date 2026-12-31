@@ -34,7 +34,7 @@ test('renders Persian RTL v0.1.0 screens in dark and light themes cleanly', asyn
 
   // Timer screen
   await page.getByRole('button', { name: /تایمر تمرکز/ }).click();
-  await expect(page.getByText(/تایمر تمرکز یک‌باره/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'تایمر تمرکز یک‌باره', exact: true })).toBeVisible();
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, '03-timer-rtl.png'),
     fullPage: true,
@@ -52,14 +52,14 @@ test('renders Persian RTL v0.1.0 screens in dark and light themes cleanly', asyn
   // Switch back to Dark for Performance & Reports
   await page.getByRole('button', { name: /تاریک شبانه/ }).click();
   await page.getByRole('button', { name: /عملکرد و آزمایش‌ها/ }).click();
-  await expect(page.getByText('ارزیابی اهداف مهندسی')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'ارزیابی اهداف مهندسی' })).toBeVisible();
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, '05-performance-dark-rtl.png'),
     fullPage: true,
   });
 
   await page.getByRole('button', { name: /گزارش‌ها و عیب‌یابی/ }).click();
-  await expect(page.getByText(/رویدادهای تشخیصی ماندگار/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: /رویدادهای تشخیصی ماندگار/ })).toBeVisible();
   await page.screenshot({
     path: path.join(SCREENSHOT_DIR, '06-reports-rtl.png'),
     fullPage: true,

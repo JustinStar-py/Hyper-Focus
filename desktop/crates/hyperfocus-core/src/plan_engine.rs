@@ -611,17 +611,33 @@ impl Loosening {
         }
     }
 
-    pub fn apply_plan_op(current: &[Plan], base: &Plan, target: Option<&Plan>) -> Option<Vec<Plan>> {
+    pub fn apply_plan_op(
+        current: &[Plan],
+        base: &Plan,
+        target: Option<&Plan>,
+    ) -> Option<Vec<Plan>> {
         let existing = current.iter().find(|p| p.id == base.id)?;
         if existing != base {
             return None;
         }
         match target {
-            None => Some(current.iter().filter(|p| p.id != base.id).cloned().collect()),
+            None => Some(
+                current
+                    .iter()
+                    .filter(|p| p.id != base.id)
+                    .cloned()
+                    .collect(),
+            ),
             Some(rep) => Some(
                 current
                     .iter()
-                    .map(|p| if p.id == base.id { rep.clone() } else { p.clone() })
+                    .map(|p| {
+                        if p.id == base.id {
+                            rep.clone()
+                        } else {
+                            p.clone()
+                        }
+                    })
                     .collect(),
             ),
         }
